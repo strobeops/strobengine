@@ -3,6 +3,9 @@
 This document outlines the planned trajectory and upcoming feature epics for **strobengine**. 
 
 > **Note:** Priorities and timelines may adjust based on community feedback, feature requests, and core architectural developments.
+>
+> **Priorities:** **P0** = release-blocking, **P1** = next milestone, **P2** = later.
+> Unlabeled entries are demand-driven backlog.
 
 ---
 
@@ -50,8 +53,8 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 *Target Focus: Quality Assurance & Reliability*
 
 - [x] E2E integration tests against mock HTTP targets (error scenarios, timeouts, high concurrency). `[v0.3.0]`
-- [ ] Benchmarking and performance regression tests in CI pipeline.
-- [ ] Automated cross-platform CLI verification (Linux, macOS, Windows).
+- [ ] Benchmarking and performance regression tests in CI pipeline. `[P2]`
+- [ ] Automated cross-platform CLI verification (Linux, macOS, Windows). `[P2]`
 
 ---
 
@@ -70,9 +73,9 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 *Target Focus: Concurrent Load Generation & Scripted Parallelism*
 
 - [x] Intra-test worker task concurrency (`-c`/`--workers` mapped to Tokio async threads). `[v0.1.0]`
-- [ ] Multi-target script orchestrator (`asyncio.gather` execution across multiple concurrent `StrobEngine` instances).
-- [ ] Native multi-URL target parsing & concurrent execution via CLI.
-- [ ] Process-level parallel execution runner integration (`pytest-xdist` parallel test pool orchestration).
+- [ ] Multi-target script orchestrator (`asyncio.gather` execution across multiple concurrent `StrobEngine` instances). `[P1]`
+- [ ] Native multi-URL target parsing & concurrent execution via CLI. `[P1]`
+- [ ] Process-level parallel execution runner integration (`pytest-xdist` parallel test pool orchestration). `[P2]`
 
 ---
 
@@ -81,9 +84,10 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 ### Epic: Runtime Execution Context
 *Target Focus: Per-iteration data injection, deterministic data, and safe lifecycle control for pytest-driven load*
 
-*Priority: P1 — next milestone; P2 — later. P0 is reserved for release-blocking work.*
-
-> Existing pieces: per-iteration timeouts/session shutdown and distributed STOP/ABORT plumbing are already present. The gaps are local graceful drain, a Python abort API, per-VU context/overrides, and deterministic data helpers.
+> Existing pieces: per-iteration timeouts/session shutdown, distributed STOP/ABORT
+> plumbing, deterministic per-VU RNG, graceful drain, and the Python abort handle
+> are already present. The remaining gaps are per-VU context/HTTP overrides,
+> partial-summary semantics, and local/distributed lifecycle unification.
 
 - [x] **Per-VU deterministic RNG** `[P1]`
   - [x] Add a run-level `test_seed` (`RequestOptions`/CLI `--seed`, `TestConfig`) and derive a stable seed from `(test_seed, vu_id, iter)`.
@@ -98,7 +102,8 @@ This document outlines the planned trajectory and upcoming feature epics for **s
   - [x] Add `StrobEngine.abort(reason)`/a thread-safe abort handle usable from a watchdog thread, signal handler, or `pytest.exit()` path; immediate cancel with clean teardown.
   - [ ] Return a partial summary on graceful stop; define whether abort returns a partial summary or raises (e.g. `AbortedError`).
   - [ ] Unify local and distributed semantics; first SIGINT = graceful stop, second = abort.
-  - [ ] Test drain, grace-timeout fallback, cross-thread abort, and partial metrics.
+  - [x] Test drain, grace-timeout fallback, and cross-thread abort.
+  - [ ] Test partial metrics after graceful stop/abort.
 
 - [ ] **Per-VU iteration context and HTTP request overrides** `[P1]`
   - [ ] Add stable `vu_id` slots and per-VU `iter` counters for constant and dynamic profiles; include an optional run/scenario label.
@@ -158,7 +163,7 @@ This document outlines the planned trajectory and upcoming feature epics for **s
   - [x] Track socket creation rate vs reuse rate
   - [x] Report DNS resolution duration (if instrumentable)
 
-- [ ] **Protocol-Specific Deep Metrics** `[v0.8.0]`
+- [x] **Protocol-Specific Deep Metrics** `[v0.8.0]`
   - [x] WebSocket: unsolicited pings/pongs, backpressure depth
   - [x] gRPC: stream concurrency utilization, flow control window exhaustion
   - [x] HTTP/3: congestion window size, connection migration success rate
@@ -204,6 +209,9 @@ This document outlines the planned trajectory and upcoming feature epics for **s
     single-machine thread/socket limits.
   - [x] **Aggregated Telemetry Sync**: Real-time metric synchronization, health
     checks, and unified final reporting from distributed worker nodes.
+- [ ] **Profile-aware worker scheduling** `[P1]`
+  - [ ] Apply ramp/spike concurrency schedules from `TestConfiguration` across
+    allocated workers instead of running a fixed VU count per worker.
 
 ---
 
