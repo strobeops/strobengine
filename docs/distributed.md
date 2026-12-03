@@ -253,6 +253,16 @@ Key sections:
 - `worker_shares` — per-worker throughput, error rate, and percentage of the
   total (`share_percent`, sorted by request count).
 
+## Lifecycle semantics
+
+| Action | Local `StrobEngine` / CLI | Distributed |
+|--------|---------------------------|-------------|
+| Graceful stop | First SIGINT: stop scheduling, drain in-flight, return partial summary with `stopped=true`; CLI exits 130 | `STOP`: drain in-flight work, workers return to `READY` |
+| Abort | Second SIGINT or `StrobEngine.abort(reason)`: immediate cancel, clean teardown; raises `AbortedError` | `ABORT` / master abort: immediate best-effort cancel; the active run is dropped and may not produce a finalized report |
+
+Local partial summaries carry the stop reason (`SIGINT` or a caller-provided
+reason). Distributed reports do not currently expose the local `stopped` flag.
+
 ## Limitations & notes
 
 - **HTTP targets only** in this release; the distributed executor drives the

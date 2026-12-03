@@ -85,9 +85,9 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 *Target Focus: Per-iteration data injection, deterministic data, and safe lifecycle control for pytest-driven load*
 
 > Existing pieces: per-iteration timeouts/session shutdown, distributed STOP/ABORT
-> plumbing, deterministic per-VU RNG, graceful drain, and the Python abort handle
-> are already present. The remaining gaps are per-VU context/HTTP overrides,
-> partial-summary semantics, and local/distributed lifecycle unification.
+> plumbing, deterministic per-VU RNG, graceful drain, the Python abort handle, and
+> partial-summary lifecycle semantics are already present. The remaining gap is
+> per-VU context/HTTP overrides; all-protocol overrides and scenarios are later work.
 
 - [x] **Per-VU deterministic RNG** `[P1]`
   - [x] Add a run-level `test_seed` (`RequestOptions`/CLI `--seed`, `TestConfig`) and derive a stable seed from `(test_seed, vu_id, iter)`.
@@ -95,15 +95,14 @@ This document outlines the planned trajectory and upcoming feature epics for **s
   - [x] Document that this seeds Python-side fixture/data generation only; Rust chaos stays on `fastrand` and is not deterministic under this seed.
   - [x] Test cross-run/process determinism and distinct per-VU data.
 
-- [ ] **Graceful stop, drain, and abort** `[P1]`
+- [x] **Graceful stop, drain, and abort** `[P1]`
   - [x] Existing: per-iteration timeout, worker/session shutdown, distributed STOP/ABORT command plumbing.
   - [x] Stop scheduling new iterations and drain in-flight work with a configurable grace timeout on `graceful_stop`.
   - [x] Treat `graceful_ramp_down` as in-flight drain when a profile or controller reduces concurrency (not a timed ramp-down).
   - [x] Add `StrobEngine.abort(reason)`/a thread-safe abort handle usable from a watchdog thread, signal handler, or `pytest.exit()` path; immediate cancel with clean teardown.
-  - [ ] Return a partial summary on graceful stop; define whether abort returns a partial summary or raises (e.g. `AbortedError`).
-  - [ ] Unify local and distributed semantics; first SIGINT = graceful stop, second = abort.
-  - [x] Test drain, grace-timeout fallback, and cross-thread abort.
-  - [ ] Test partial metrics after graceful stop/abort.
+  - [x] Return a partial summary on graceful stop; abort raises `AbortedError`.
+  - [x] Unify local and distributed semantics; first SIGINT = graceful stop, second = abort.
+  - [x] Test drain, grace-timeout fallback, cross-thread abort, and partial metrics.
 
 - [ ] **Per-VU iteration context and HTTP request overrides** `[P1]`
   - [ ] Add stable `vu_id` slots and per-VU `iter` counters for constant and dynamic profiles; include an optional run/scenario label.

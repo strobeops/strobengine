@@ -75,7 +75,9 @@ The `e2e` marker can be used with `-m e2e` to select only e2e tests.
 thread, signal handler, or async task while `run()`/`run_async()` is active.
 Unlike SIGINT, abort requests immediate cancellation: in-flight iterations are
 dropped and sessions are shut down cleanly. If no run is active, `abort()` is a
-no-op.
+no-op. A first SIGINT instead drains in-flight work and returns a partial summary
+with `TestSummary.stopped=true` and `stop_reason="SIGINT"`; the CLI prints it and
+exits 130. A second SIGINT aborts immediately.
 
 ```python
 import asyncio

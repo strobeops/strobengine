@@ -36,7 +36,7 @@ These flags appear on all three subcommands (`load`, `stress`, `spike`):
 
 | Section | Key Fields |
 |---------|------------|
-| `metadata` | `timestamp`, `duration_secs`, `target_url`, `cli_options`, `system_info` |
+| `metadata` | `timestamp`, `duration_secs`, `target_url`, `stopped`, `stop_reason`, `cli_options`, `system_info` |
 | `cli_options` | `method`, `concurrency`, `timeout_secs`, `chaos`, `chaos_rate`, `test_seed`, `body`, `headers` |
 | `system_info` | `hostname`, `platform`, `version` |
 | `summary` | `total_requests`, `successful_requests`, `failed_requests`, `rps`, `bytes_transferred` |
@@ -78,6 +78,8 @@ they are never written as `null`. Fields *inside* a section may still be
     "timestamp": "2026-08-28T09:48:19Z",
     "duration_secs": 30.0,
     "target_url": "http://localhost:8080/api",
+    "stopped": false,
+    "stop_reason": null,
     "cli_options": { "method": "GET", "concurrency": 50, "chaos": false, "test_seed": 0 },
     "system_info": { "hostname": "ci-runner-01", "platform": "linux", "version": "0.5.0" }
   },
