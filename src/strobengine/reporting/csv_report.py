@@ -25,6 +25,8 @@ def generate_csv_report(artifact: ReportArtifactDict) -> str:
         ("timestamp", meta["timestamp"]),
         ("target_url", meta["target_url"]),
         ("duration_s", f"{meta['duration_secs']:.1f}"),
+        ("stopped", "true" if meta["stopped"] else "false"),
+        ("stop_reason", meta["stop_reason"] or ""),
         ("concurrency", str(meta["cli_options"]["concurrency"])),
         ("total_requests", str(s["total_requests"])),
         ("failed_requests", str(s["failed_requests"])),

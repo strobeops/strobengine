@@ -141,6 +141,10 @@ pub struct ReportMetadata {
     pub timestamp: String,
     pub duration_secs: f64,
     pub target_url: String,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default)]
+    pub stop_reason: Option<String>,
     pub cli_options: CliOptions,
     pub system_info: SystemInfo,
 }
@@ -319,6 +323,8 @@ impl ReportArtifact {
                 timestamp: summary.timestamp.clone(),
                 duration_secs: summary.duration_secs,
                 target_url: config.url.clone(),
+                stopped: summary.stopped,
+                stop_reason: summary.stop_reason.clone(),
                 cli_options: CliOptions {
                     method: config.method.clone(),
                     concurrency: config.concurrency,
@@ -431,6 +437,8 @@ mod tests {
                 timestamp: "2026-08-28T10:30:00Z".to_string(),
                 duration_secs: 30.0,
                 target_url: "http://localhost:8080/api".to_string(),
+                stopped: false,
+                stop_reason: None,
                 cli_options: CliOptions {
                     method: "GET".to_string(),
                     concurrency: 50,
@@ -842,6 +850,8 @@ mod tests {
             workers: 5,
             timestamp: "2026-08-28T10:00:00Z".to_string(),
             raw_command: None,
+            stopped: false,
+            stop_reason: None,
             status_codes,
             avg_e2e_latency_us: 0.0,
             avg_connection_latency_us: 0.0,
@@ -995,6 +1005,8 @@ mod tests {
             workers: 5,
             timestamp: "2026-08-28T10:00:00Z".to_string(),
             raw_command: None,
+            stopped: false,
+            stop_reason: None,
             status_codes,
             avg_e2e_latency_us: 0.0,
             avg_connection_latency_us: 0.0,

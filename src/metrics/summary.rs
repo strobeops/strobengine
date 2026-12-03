@@ -47,6 +47,10 @@ pub struct TestSummary {
     #[pyo3(get, set)]
     pub raw_command: Option<String>,
     #[pyo3(get)]
+    pub stopped: bool,
+    #[pyo3(get)]
+    pub stop_reason: Option<String>,
+    #[pyo3(get)]
     pub status_codes: HashMap<u16, u64>,
     #[pyo3(get)]
     pub avg_e2e_latency_us: f64,
@@ -281,6 +285,8 @@ pub fn calculate_summary(input: SummaryInput) -> TestSummary {
             workers: input.workers,
             timestamp: String::new(),
             raw_command: None,
+            stopped: false,
+            stop_reason: None,
             status_codes: input.status_codes,
             avg_e2e_latency_us,
             avg_connection_latency_us,
@@ -337,6 +343,8 @@ pub fn calculate_summary(input: SummaryInput) -> TestSummary {
         workers: input.workers,
         timestamp: String::new(),
         raw_command: None,
+        stopped: false,
+        stop_reason: None,
         status_codes: input.status_codes,
         avg_e2e_latency_us,
         avg_connection_latency_us,

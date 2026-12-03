@@ -12,9 +12,11 @@ By default, this spawns **10 concurrent workers** for **10 seconds** with a **10
 
 **Graceful stop:** the first SIGINT stops scheduling new iterations and waits up to
 `--grace-period` seconds for in-flight iterations to finish. The same drain applies
-when a profile scales down. This applies to local worker/profile runs only; it does
-not bound session cleanup, change distributed STOP/ABORT behavior, or produce a
-partial summary on SIGINT.
+when a profile scales down. The run returns a partial summary with
+`TestSummary.stopped=true` and `stop_reason="SIGINT"`; the CLI prints/exports it and
+exits with code 130. A second SIGINT aborts immediately (`AbortedError`).
+This applies to local worker/profile runs; distributed STOP/ABORT semantics are
+described in [Distributed Load Testing](distributed.md).
 
 ## Subcommands
 

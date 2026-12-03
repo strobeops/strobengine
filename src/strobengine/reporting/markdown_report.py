@@ -25,8 +25,13 @@ def generate_markdown_summary(artifact: ReportArtifactDict) -> str:
     total = s["total_requests"]
     failed = s["failed_requests"]
     error_rate = (failed / total * 100) if total > 0 else 0.0
-    status = "PASS" if failed == 0 and total > 0 else "FAIL"
-    badge_color = "brightgreen" if status == "PASS" else "red"
+    stopped = meta["stopped"]
+    if stopped:
+        status = "PARTIAL"
+        badge_color = "yellow"
+    else:
+        status = "PASS" if failed == 0 and total > 0 else "FAIL"
+        badge_color = "brightgreen" if status == "PASS" else "red"
 
     lines = [
         f"# Load Test Results ![status](https://img.shields.io/badge/status-{status}-{badge_color})",
@@ -37,22 +42,29 @@ def generate_markdown_summary(artifact: ReportArtifactDict) -> str:
         f"- **Duration:** {meta['duration_secs']:.1f}s",
         f"- **Concurrency:** {meta['cli_options']['concurrency']}",
         f"- **Method:** {meta['cli_options']['method']}",
-        "",
-        "## Metrics",
-        "",
-        "| Metric | Value |",
-        "|--------|-------|",
-        f"| Total Requests | {total:,} |",
-        f"| Successful | {s['successful_requests']:,} |",
-        f"| Failed | {failed:,} |",
-        f"| Requests/sec | {s['rps']:.2f} |",
-        f"| P50 Latency | {us_to_ms(lp['p50_us'])} ms |",
-        f"| P90 Latency | {us_to_ms(lp['p90_us'])} ms |",
-        f"| P95 Latency | {us_to_ms(lp['p95_us'])} ms |",
-        f"| P99 Latency | {us_to_ms(lp['p99_us'])} ms |",
-        f"| Error Rate | {error_rate:.2f}% |",
-        "",
     ]
+    if stopped:
+        reason = meta["stop_reason"] or "stop requested"
+        lines.append(f"- **Stopped:** {reason} (results are partial)")
+    lines.extend(
+        [
+            "",
+            "## Metrics",
+            "",
+            "| Metric | Value |",
+            "|--------|-------|",
+            f"| Total Requests | {total:,} |",
+            f"| Successful | {s['successful_requests']:,} |",
+            f"| Failed | {failed:,} |",
+            f"| Requests/sec | {s['rps']:.2f} |",
+            f"| P50 Latency | {us_to_ms(lp['p50_us'])} ms |",
+            f"| P90 Latency | {us_to_ms(lp['p90_us'])} ms |",
+            f"| P95 Latency | {us_to_ms(lp['p95_us'])} ms |",
+            f"| P99 Latency | {us_to_ms(lp['p99_us'])} ms |",
+            f"| Error Rate | {error_rate:.2f}% |",
+            "",
+        ]
+    )
 
     # Collapsible error details (only if non-2xx errors exist)
     error_codes = {

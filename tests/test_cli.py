@@ -8,7 +8,10 @@ import pytest
 from typer.main import get_command
 from typer.testing import CliRunner
 
+from strobengine import AbortedError
 from strobengine.cli import app, main
+
+from .factories import make_summary
 
 runner = CliRunner()
 
@@ -641,6 +644,36 @@ class TestRequestFieldAllowlist:
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class TestStoppedRunCLI:
+    def test_stopped_summary_exits_130(self, local_server: str) -> None:
+        summary = make_summary(stopped=True, stop_reason="SIGINT")
+        with mock.patch("strobengine.engine.StrobEngine.run", return_value=summary):
+            result = runner.invoke(
+                app,
+                [
+                    "load",
+                    local_server,
+                    "-c",
+                    "1",
+                    "-d",
+                    "1",
+                    "--no-save",
+                    "--no-progress",
+                ],
+            )
+        assert result.exit_code == 130
+        assert "partial" in result.output.lower()
+
+    def test_aborted_run_exits_130(self, local_server: str) -> None:
+        with mock.patch(
+            "strobengine.engine.StrobEngine.run",
+            side_effect=AbortedError("watchdog"),
+        ):
+            result = runner.invoke(app, ["load", local_server, "-c", "1", "-d", "1"])
+        assert result.exit_code == 130
+        assert "watchdog" in result.output
 
 
 class TestSeedOption:

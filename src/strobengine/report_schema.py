@@ -45,6 +45,8 @@ class MetadataDict(TypedDict):
     timestamp: str
     duration_secs: float
     target_url: str
+    stopped: bool
+    stop_reason: str | None
     cli_options: CliOptionsDict
     system_info: SystemInfoDict
 

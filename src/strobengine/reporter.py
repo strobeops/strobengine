@@ -144,6 +144,8 @@ def _summary_rows(summary: TestSummary) -> list[_Row]:
         rows.append(_Row("Timestamp", summary.timestamp))
     rows.append(_Row("Duration", f"{summary.duration_secs:.1f}s"))
     rows.append(_Row("Workers", str(summary.workers)))
+    if summary.stopped:
+        rows.append(_Row("Stopped", summary.stop_reason or "yes", style="warning"))
 
     rows.append(_Row("Total Requests", _format_number(summary.total_requests)))
     if summary.duration_secs > 0:

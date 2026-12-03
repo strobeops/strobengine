@@ -29,6 +29,10 @@
   .status-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
   .fallback { color: #f87171; background: #1e293b; border-radius: 0.5rem; padding: 1rem; margin: 1rem 0; }
   .fallback pre { color: #e2e8f0; margin-top: 0.5rem; font-size: 0.875rem; }
+  .stopped-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;
+    margin: 0 0 1rem; padding: 0.75rem 1rem; border-radius: 0.5rem;
+    background: #451a03; border: 1px solid #f59e0b; color: #fef3c7; }
+  .stopped-banner strong { letter-spacing: 0.05em; }
   .slo-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;
                 border-radius: 0.75rem; padding: 1rem 1.25rem; margin-bottom: 1.5rem; }
   .slo-pass { background: #052e16; border: 1px solid #22c55e; }
@@ -64,6 +68,13 @@
   </div>
   <h1>strobengine Load Test Report</h1>
   <p class="subtitle">{{ metadata.timestamp }}</p>
+
+{% if metadata.stopped %}
+  <div class="stopped-banner">
+    <strong>PARTIAL RUN</strong>
+    <span>Stopped before completion{% if metadata.stop_reason %} — {{ metadata.stop_reason }}{% endif %}</span>
+  </div>
+{% endif %}
 
 {% if slo %}
   <div class="slo-banner {{ 'slo-pass' if slo.passed else 'slo-fail' }}">

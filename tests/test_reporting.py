@@ -90,6 +90,51 @@ class TestMarkdownSummary:
         assert "0.00%" in md
 
 
+class TestStoppedRunReporting:
+    def test_artifact_marks_partial_run(self):
+        artifact = build_artifact_dict(
+            _make_summary(stopped=True, stop_reason="SIGINT"),
+            _make_config(),
+        )
+        assert artifact["metadata"]["stopped"] is True
+        assert artifact["metadata"]["stop_reason"] == "SIGINT"
+
+    def test_html_marks_partial_run(self):
+        html = render_html_report(
+            _make_summary(stopped=True, stop_reason="SIGINT"),
+            _make_config(),
+        )
+        assert "PARTIAL RUN" in html
+        assert "SIGINT" in html
+
+    def test_markdown_marks_partial_run(self):
+        artifact = build_artifact_dict(
+            _make_summary(stopped=True, stop_reason="SIGINT"),
+            _make_config(),
+        )
+        md = generate_markdown_summary(artifact)
+        assert "PARTIAL" in md
+        assert "SIGINT" in md
+
+    def test_csv_marks_partial_run(self):
+        artifact = build_artifact_dict(
+            _make_summary(stopped=True, stop_reason="SIGINT"),
+            _make_config(),
+        )
+        csv_output = generate_csv_report(artifact)
+        assert "stopped,true" in csv_output
+        assert "stop_reason,SIGINT" in csv_output
+
+    def test_junit_marks_partial_run(self):
+        artifact = build_artifact_dict(
+            _make_summary(stopped=True, stop_reason="SIGINT"),
+            _make_config(),
+        )
+        xml = generate_junit_report(artifact)
+        assert 'name="stopped" value="true"' in xml
+        assert 'name="stop_reason" value="SIGINT"' in xml
+
+
 class TestBuildArtifactDict:
     """Tests for build_artifact_dict structure."""
 
@@ -153,6 +198,8 @@ class TestArtifactSchemaConsistency:
         assert "timestamp" in metadata
         assert "duration_secs" in metadata
         assert "target_url" in metadata
+        assert metadata["stopped"] is False
+        assert metadata["stop_reason"] is None
         assert "cli_options" in metadata
         assert metadata["cli_options"]["test_seed"] == 0
         assert "system_info" in metadata
