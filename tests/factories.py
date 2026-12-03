@@ -37,6 +37,8 @@ _SUMMARY_BASELINE: dict[str, Any] = {
     "workers": 5,
     "timestamp": "2026-08-28T10:00:00Z",
     "raw_command": None,
+    "stopped": False,
+    "stop_reason": None,
     "status_codes": {200: 100},
     "avg_e2e_latency_us": 0.0,
     "avg_connection_latency_us": 0.0,

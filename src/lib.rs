@@ -141,6 +141,53 @@ fn aborted_error(reason: Option<String>) -> pyo3::PyErr {
     AbortedError::new_err(message)
 }
 
+#[derive(Clone, Default)]
+struct StopController {
+    graceful: CancellationToken,
+    abort: AbortHandle,
+    stop_reason: Arc<OnceLock<String>>,
+}
+
+impl StopController {
+    fn new(abort: Option<AbortHandle>) -> Self {
+        Self {
+            graceful: CancellationToken::new(),
+            abort: abort.unwrap_or_default(),
+            stop_reason: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn request_stop(&self, reason: &str) {
+        let _ = self.stop_reason.set(reason.to_string());
+        self.graceful.cancel();
+    }
+
+    fn request_abort(&self, reason: &str) {
+        self.abort.abort(Some(reason.to_string()));
+        self.graceful.cancel();
+    }
+
+    fn graceful_token(&self) -> CancellationToken {
+        self.graceful.clone()
+    }
+
+    fn abort_token(&self) -> CancellationToken {
+        self.abort.token()
+    }
+
+    fn is_aborted(&self) -> bool {
+        self.abort.is_aborted()
+    }
+
+    fn abort_reason(&self) -> Option<String> {
+        self.abort.reason()
+    }
+
+    fn stop_reason(&self) -> Option<String> {
+        self.stop_reason.get().cloned()
+    }
+}
+
 fn parse_form(form: Option<&[(String, String)]>) -> Option<bytes::Bytes> {
     form.map(|pairs| {
         let encoded: String = pairs
@@ -345,55 +392,41 @@ async fn execute_test(
     stomp_info: Option<StompRunInfo>,
     db_info: Option<DbRunInfo>,
     timeline_interval_ms: u64,
-    abort: Option<AbortHandle>,
+    stop: StopController,
 ) -> PyResult<metrics::TestSummary> {
     tracing::debug!("protocol engine initialized");
 
-    if let Some(handle) = abort.as_ref()
-        && handle.is_aborted()
-    {
-        return Err(aborted_error(handle.reason()));
+    if stop.is_aborted() {
+        return Err(aborted_error(stop.abort_reason()));
     }
-    let abort_token = abort
-        .as_ref()
-        .map(|handle| handle.token())
-        .unwrap_or_default();
+    let abort_token = stop.abort_token();
+    let cancel_token = stop.graceful_token();
 
     let counters = Arc::new(LiveCounters::new());
     let total_duration = Duration::from_secs(strategy.total_duration_secs());
     let workers = strategy.max_concurrency();
     let test_start = Instant::now();
 
-    // Track whether cancellation was triggered by user SIGINT
-    let interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let interrupted_check = Arc::clone(&interrupted);
-
-    // Top-level cancellation token for SIGINT handling
-    let cancel_token = CancellationToken::new();
-
-    // Spawn SIGINT listener with double Ctrl+C safety hatch
-    let token_clone = cancel_token.clone();
-    let interrupted_clone = interrupted.clone();
+    // First SIGINT drains, second aborts immediately.
+    let signals = stop.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
             tracing::info!("received SIGINT, initiating graceful shutdown");
-            interrupted_clone.store(true, Ordering::SeqCst);
-            token_clone.cancel();
+            signals.request_stop("SIGINT");
 
             if tokio::signal::ctrl_c().await.is_ok() {
-                tracing::warn!("received second SIGINT, shutdown already in progress");
+                tracing::warn!("received second SIGINT, aborting immediately");
+                signals.request_abort("second SIGINT");
             }
         }
     });
 
-    if abort.is_some() {
-        let abort_watch = abort_token.clone();
-        let graceful_watch = cancel_token.clone();
-        tokio::spawn(async move {
-            abort_watch.cancelled().await;
-            graceful_watch.cancel();
-        });
-    }
+    let abort_watch = abort_token.clone();
+    let graceful_watch = cancel_token.clone();
+    tokio::spawn(async move {
+        abort_watch.cancelled().await;
+        graceful_watch.cancel();
+    });
 
     // --- Metrics Aggregator Setup ---
     let (tx, rx) = tokio::sync::mpsc::channel::<RequestMetric>(METRIC_CHANNEL_BUFFER);
@@ -573,13 +606,6 @@ async fn execute_test(
 
     tracing::info!(total, errors, "load test completed");
 
-    // Raise KeyboardInterrupt to Python if test was canceled by user
-    if interrupted_check.load(Ordering::SeqCst) {
-        return Err(pyo3::exceptions::PyKeyboardInterrupt::new_err(
-            "load test interrupted by user",
-        ));
-    }
-
     // Await background aggregator task and extract collected metrics
     let aggregated = aggregator
         .await
@@ -599,10 +625,8 @@ async fn execute_test(
         Vec::new()
     };
 
-    if abort_token.is_cancelled() {
-        return Err(aborted_error(
-            abort.as_ref().and_then(|handle| handle.reason()),
-        ));
+    if stop.is_aborted() {
+        return Err(aborted_error(stop.abort_reason()));
     }
 
     // Stamp the run's GraphQL operation type (constant per run) onto the
@@ -639,7 +663,7 @@ async fn execute_test(
         m.fetch_mode = info.fetch_mode;
     }
 
-    Ok(metrics::calculate_summary(metrics::SummaryInput {
+    let mut summary = metrics::calculate_summary(metrics::SummaryInput {
         url,
         total_requests: total,
         total_errors: errors,
@@ -668,7 +692,12 @@ async fn execute_test(
         total_connections_reused: aggregated.total_connections_reused,
         dns_resolution_sum_us: aggregated.dns_resolution_sum_us,
         dns_resolution_count: aggregated.dns_resolution_count,
-    }))
+    });
+    if let Some(reason) = stop.stop_reason() {
+        summary.stopped = true;
+        summary.stop_reason = Some(reason);
+    }
+    Ok(summary)
 }
 
 /// Build the appropriate protocol engine from config and chaos settings.
@@ -824,6 +853,7 @@ fn run_load_test(
     abort_handle: Option<AbortHandle>,
 ) -> PyResult<metrics::TestSummary> {
     py.detach(move || {
+        let stop = StopController::new(abort_handle);
         ensure_concurrency_limit(config.concurrency)?;
         let url = config.url.clone();
         let chaos = ChaosEngine::new(config.chaos, config.chaos_rate);
@@ -861,7 +891,7 @@ fn run_load_test(
             stomp_run_info(&config),
             db_run_info(&config),
             config.timeline_interval_ms,
-            abort_handle,
+            stop,
         ))
     })
 }
@@ -875,6 +905,7 @@ fn run_load_profiles(
     abort_handle: Option<AbortHandle>,
 ) -> PyResult<metrics::TestSummary> {
     py.detach(move || {
+        let stop = StopController::new(abort_handle);
         ensure_concurrency_limit(profile.concurrency_upper_bound())?;
         let url = config.url.clone();
         let chaos = ChaosEngine::new(config.chaos, config.chaos_rate);
@@ -909,7 +940,7 @@ fn run_load_profiles(
             stomp_run_info(&config),
             db_run_info(&config),
             config.timeline_interval_ms,
-            abort_handle,
+            stop,
         ))
     })
 }
@@ -1225,6 +1256,110 @@ mod tests {
         assert!(!engine.completed.load(Ordering::SeqCst));
         assert!(engine.dropped.load(Ordering::SeqCst));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn stop_controller_tracks_graceful_and_abort() {
+        let stop = StopController::new(None);
+        assert!(!stop.is_aborted());
+
+        stop.request_stop("SIGINT");
+        assert!(stop.graceful_token().is_cancelled());
+        assert_eq!(stop.stop_reason().as_deref(), Some("SIGINT"));
+        assert!(!stop.is_aborted());
+
+        stop.request_abort("second SIGINT");
+        assert!(stop.is_aborted());
+        assert_eq!(stop.abort_reason().as_deref(), Some("second SIGINT"));
+    }
+
+    #[tokio::test]
+    async fn graceful_stop_returns_partial_summary() {
+        let engine = Arc::new(BlockingEngine::new());
+        let stop = StopController::new(None);
+        let worker = {
+            let engine = Arc::clone(&engine);
+            let engine: Arc<dyn ProtocolEngine> = engine;
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                execute_test(
+                    engine,
+                    "http://127.0.0.1:9/graceful-stop".to_string(),
+                    true,
+                    ConcurrencyStrategy::Constant {
+                        concurrency: 1,
+                        duration_secs: 30,
+                    },
+                    1,
+                    5,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                    stop,
+                )
+                .await
+            })
+        };
+
+        engine.started.notified().await;
+        stop.request_stop("SIGINT");
+        engine.release.notify_one();
+
+        let summary = tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("graceful stop must finish")
+            .expect("execute_test task panicked")
+            .expect("graceful stop should return a summary");
+        assert!(summary.stopped);
+        assert_eq!(summary.stop_reason.as_deref(), Some("SIGINT"));
+        assert_eq!(summary.total_requests, 1);
+        assert!(engine.completed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn second_stop_aborts_after_cleanup() {
+        let engine = Arc::new(BlockingEngine::new());
+        let stop = StopController::new(None);
+        let worker = {
+            let engine = Arc::clone(&engine);
+            let engine: Arc<dyn ProtocolEngine> = engine;
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                execute_test(
+                    engine,
+                    "http://127.0.0.1:9/abort-stop".to_string(),
+                    true,
+                    ConcurrencyStrategy::Constant {
+                        concurrency: 1,
+                        duration_secs: 30,
+                    },
+                    1,
+                    5,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                    stop,
+                )
+                .await
+            })
+        };
+
+        engine.started.notified().await;
+        stop.request_abort("second SIGINT");
+
+        let result = tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("abort must finish")
+            .expect("execute_test task panicked");
+        assert!(result.is_err(), "abort should raise AbortedError");
+        assert!(engine.dropped.load(Ordering::SeqCst));
+        assert!(!engine.completed.load(Ordering::SeqCst));
     }
 
     #[test]
