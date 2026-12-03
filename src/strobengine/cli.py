@@ -8,7 +8,7 @@ import typer
 from typer.core import TyperGroup, TyperOption
 from typer.main import get_command
 
-from strobengine._strobengine import init_logging
+from strobengine._strobengine import AbortedError, init_logging
 from strobengine.engine import RequestOptions, StrobEngine
 
 from .cli_export import ExportOptions, _output_results
@@ -161,6 +161,11 @@ def _run_load_test(
         summary = engine.run()
     except typer.Exit:
         raise
+    except AbortedError as e:
+        if verbose:
+            raise
+        typer.echo(f"Error: load test aborted: {e}", err=True)
+        raise typer.Exit(130) from None
     except _USER_FACING_ERRORS as e:
         if verbose:
             raise
@@ -191,6 +196,14 @@ def _run_load_test(
             raise
         typer.echo(f"Error: report generation failed: {e}", err=True)
         raise typer.Exit(1) from None
+
+    if summary.stopped:
+        reason = summary.stop_reason or "stop requested"
+        typer.echo(
+            f"Run stopped before completion ({reason}); results are partial.",
+            err=True,
+        )
+        raise typer.Exit(130)
 
 
 @app.command()

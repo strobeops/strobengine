@@ -37,6 +37,19 @@ def generate_junit_report(artifact: ReportArtifactDict) -> str:
         attrib={"name": "strobengine", "tests": "3", "time": f"{duration:.1f}"},
     )
 
+    properties = SubElement(testsuite, "properties")
+    SubElement(
+        properties,
+        "property",
+        attrib={"name": "stopped", "value": str(meta["stopped"]).lower()},
+    )
+    if meta["stop_reason"] is not None:
+        SubElement(
+            properties,
+            "property",
+            attrib={"name": "stop_reason", "value": meta["stop_reason"]},
+        )
+
     failure_count = 0
 
     # Testcase 1: Overall load test
