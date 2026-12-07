@@ -67,7 +67,7 @@ class TestStrobEngineRun:
         engine = StrobEngine(url="http://example.com")
         result = engine.run()
 
-        mock_run.assert_called_once_with(engine.config, ANY)
+        mock_run.assert_called_once_with(engine.config, ANY, None)
         mock_save.assert_called_once()
         # Verify enrichment was applied (clone creates independent copy)
         assert result.raw_command is not None
@@ -451,6 +451,16 @@ class TestRequestOptionsMapping:
         )
         assert config.timeout_secs == RequestOptions.timeout
         assert config.test_seed == RequestOptions.test_seed
+        assert config.scenario is None
+        assert not hasattr(config, "on_iteration")
+
+        scenario_config = _TestConfig(
+            url="http://127.0.0.1:1",
+            concurrency=1,
+            duration_secs=1,
+            **_test_config_options(RequestOptions(scenario="checkout")),
+        )
+        assert scenario_config.scenario == "checkout"
 
     def test_test_seed_defaults_and_validates(self):
         from strobengine.constants import DEFAULT_TEST_SEED

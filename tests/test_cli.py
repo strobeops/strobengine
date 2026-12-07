@@ -686,6 +686,16 @@ class TestSeedOption:
         assert _build_request_options(test_seed=42).test_seed == 42
 
 
+class TestScenarioOption:
+    def test_scenario_is_visible_and_forwarded(self) -> None:
+        from strobengine.cli_options import _build_request_options
+
+        result = runner.invoke(app, ["load", "--help"])
+        assert result.exit_code == 0
+        assert "--scenario" in result.output
+        assert _build_request_options(scenario="checkout").scenario == "checkout"
+
+
 class TestGracePeriodOption:
     def test_grace_period_is_visible_and_forwarded(self) -> None:
         from strobengine.cli_options import _build_request_options

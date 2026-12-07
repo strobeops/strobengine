@@ -24,6 +24,7 @@ _PYI_PATH = _ROOT / "src" / "strobengine" / "_strobengine.pyi"
 _LIB_RS = _ROOT / "src" / "lib.rs"
 _RUST_SOURCES = [
     _ROOT / "src" / "config.rs",
+    _ROOT / "src" / "overrides.rs",
     *sorted((_ROOT / "src" / "metrics").glob("*.rs")),
     _LIB_RS,
 ]
@@ -35,6 +36,8 @@ _EXPECTED_FIDELITY_CLASSES = {
     "GraphqlWsMetrics",
     "GrpcMetrics",
     "Http3Metrics",
+    "HttpOverrides",
+    "IterationContext",
     "QuicMetrics",
     "ResourceSample",
     "SoapMetrics",
