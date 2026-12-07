@@ -8,12 +8,13 @@ mod config;
 pub mod distributed;
 mod logging;
 mod metrics;
+mod overrides;
 mod progress;
 pub mod protocols;
 pub mod report;
 
 use std::io::IsTerminal;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use crate::chaos::ChaosEngine;
 use crate::config::{LoadProfile, MAX_CONCURRENCY, TestConfig};
 use crate::metrics::{LiveCounters, RequestMetric};
+use crate::overrides::{HttpOverrides, IterationCallback, IterationContext};
 use crate::protocols::ProtocolEngine;
 use crate::protocols::db::{self, DbRunInfo};
 use crate::protocols::stomp::StompRunInfo;
@@ -67,6 +69,26 @@ impl ConcurrencyStrategy {
             Self::Dynamic { profile } => profile.total_duration(),
         }
     }
+}
+
+fn ensure_http_iteration_target(config: &TestConfig) -> PyResult<()> {
+    let url = &config.url;
+    let plain_http = url.starts_with("http://") || url.starts_with("https://");
+    let overrides_disabled = config.graphql_query.is_some()
+        || config.soap_enabled
+        || config.sse_enabled
+        || config.http3_enabled
+        || config.quic_zero_rtt
+        || config.http3_migrate
+        || protocols::is_protocol_url(url);
+
+    if plain_http && !overrides_disabled {
+        return Ok(());
+    }
+
+    Err(pyo3::exceptions::PyValueError::new_err(
+        "on_iteration is only supported for plain HTTP/HTTPS targets",
+    ))
 }
 
 fn parse_method(method_str: &str) -> PyResult<Method> {
@@ -250,6 +272,21 @@ impl Drop for WorkerGuard {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
+enum IterationOutcome {
+    Metric(RequestMetric),
+    CallbackFailed(String),
+}
+
+/// Per-VU iteration state for callback-enabled runs.
+struct IterationRuntime {
+    vu_id: u64,
+    counter: Arc<AtomicU64>,
+    scenario: Option<Arc<str>>,
+    callback: Arc<IterationCallback>,
+    stop: StopController,
+}
+
 /// Spawn a single worker task that executes iterations for the given duration.
 #[allow(clippy::too_many_arguments)]
 fn spawn_worker(
@@ -262,6 +299,7 @@ fn spawn_worker(
     duration: Duration,
     timeout_secs: u64,
     grace_period_secs: u64,
+    iteration: Option<IterationRuntime>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let _guard = WorkerGuard(Arc::clone(&counters));
@@ -296,13 +334,71 @@ fn spawn_worker(
         while start.elapsed() < duration && !token.is_cancelled() && !abort.is_cancelled() {
             counters.total_requests.fetch_add(1, Ordering::Relaxed);
 
-            let iteration = tokio::time::timeout(timeout_dur, async {
-                match worker_ctx.as_deref_mut() {
-                    Some(ctx) => engine.execute_iteration_with_context(&url, ctx).await,
-                    None => engine.execute_iteration(&url).await,
-                }
-            });
-            tokio::pin!(iteration);
+            let iteration_future = async {
+                let overrides = match &iteration {
+                    Some(runtime) => {
+                        let iter = runtime.counter.fetch_add(1, Ordering::Relaxed);
+                        let context = IterationContext {
+                            vu_id: runtime.vu_id,
+                            iter,
+                            scenario: runtime.scenario.as_deref().map(str::to_owned),
+                        };
+                        let callback = Arc::clone(&runtime.callback);
+                        let result = tokio::time::timeout(
+                            timeout_dur,
+                            tokio::task::spawn_blocking(move || callback.call(context)),
+                        )
+                        .await;
+                        match result {
+                            Ok(Ok(Ok(overrides))) => overrides,
+                            Ok(Ok(Err(reason))) => {
+                                return IterationOutcome::CallbackFailed(format!(
+                                    "vu {} iter {iter}: {reason}",
+                                    runtime.vu_id
+                                ));
+                            }
+                            Ok(Err(join_error)) => {
+                                return IterationOutcome::CallbackFailed(format!(
+                                    "vu {} iter {iter}: callback task failed: {join_error}",
+                                    runtime.vu_id
+                                ));
+                            }
+                            Err(_) => {
+                                return IterationOutcome::CallbackFailed(format!(
+                                    "vu {} iter {iter}: callback timed out after {timeout_dur:?}",
+                                    runtime.vu_id
+                                ));
+                            }
+                        }
+                    }
+                    None => None,
+                };
+
+                let metric = tokio::time::timeout(timeout_dur, async {
+                    match (worker_ctx.as_deref_mut(), overrides.as_ref()) {
+                        (Some(ctx), Some(overrides)) => {
+                            engine
+                                .execute_iteration_with_overrides(&url, ctx, overrides)
+                                .await
+                        }
+                        (Some(ctx), None) => engine.execute_iteration_with_context(&url, ctx).await,
+                        (None, Some(overrides)) => {
+                            engine.execute_iteration_overridden(&url, overrides).await
+                        }
+                        (None, None) => engine.execute_iteration(&url).await,
+                    }
+                })
+                .await;
+                let metric = match metric {
+                    Ok(metric) => metric,
+                    Err(_) => {
+                        tracing::debug!(?timeout_dur, "iteration exceeded deadline");
+                        RequestMetric::error(timeout_dur.as_micros(), None)
+                    }
+                };
+                IterationOutcome::Metric(metric)
+            };
+            tokio::pin!(iteration_future);
 
             let outcome = tokio::select! {
                 biased;
@@ -310,7 +406,7 @@ fn spawn_worker(
                     tracing::debug!("abort requested; dropping in-flight iteration");
                     break;
                 }
-                outcome = &mut iteration => outcome,
+                outcome = &mut iteration_future => outcome,
                 _ = token.cancelled() => {
                     if grace.is_zero() {
                         tracing::debug!("stop requested with zero grace; dropping in-flight iteration");
@@ -323,7 +419,7 @@ fn spawn_worker(
                             tracing::debug!("abort requested during graceful drain; dropping in-flight iteration");
                             break;
                         }
-                        result = tokio::time::timeout(grace, &mut iteration) => result,
+                        result = tokio::time::timeout(grace, &mut iteration_future) => result,
                     };
                     match drained {
                         Ok(outcome) => outcome,
@@ -336,10 +432,15 @@ fn spawn_worker(
             };
 
             let metric = match outcome {
-                Ok(metric) => metric,
-                Err(_) => {
-                    tracing::debug!(?timeout_dur, "iteration exceeded deadline");
-                    RequestMetric::error(timeout_dur.as_micros(), None)
+                IterationOutcome::Metric(metric) => metric,
+                IterationOutcome::CallbackFailed(reason) => {
+                    tracing::error!(%reason, "on_iteration callback failed; aborting run");
+                    if let Some(runtime) = &iteration {
+                        runtime
+                            .stop
+                            .request_abort(&format!("on_iteration callback failed: {reason}"));
+                    }
+                    break;
                 }
             };
 
@@ -392,6 +493,8 @@ async fn execute_test(
     stomp_info: Option<StompRunInfo>,
     db_info: Option<DbRunInfo>,
     timeline_interval_ms: u64,
+    scenario: Option<Arc<str>>,
+    iteration_callback: Option<Arc<IterationCallback>>,
     stop: StopController,
 ) -> PyResult<metrics::TestSummary> {
     tracing::debug!("protocol engine initialized");
@@ -473,7 +576,16 @@ async fn execute_test(
             let duration = Duration::from_secs(duration_secs);
             let mut handles = Vec::with_capacity(concurrency);
 
-            for _ in 0..concurrency {
+            for vu_id in 0..concurrency {
+                let iteration = iteration_callback
+                    .as_ref()
+                    .map(|callback| IterationRuntime {
+                        vu_id: vu_id as u64,
+                        counter: Arc::new(AtomicU64::new(0)),
+                        scenario: scenario.clone(),
+                        callback: Arc::clone(callback),
+                        stop: stop.clone(),
+                    });
                 handles.push(spawn_worker(
                     Arc::clone(&engine),
                     url.clone(),
@@ -484,6 +596,7 @@ async fn execute_test(
                     duration,
                     timeout_secs,
                     grace_period_secs,
+                    iteration,
                 ));
             }
 
@@ -510,13 +623,29 @@ async fn execute_test(
             let tx_supervisor = tx.clone();
             let timeout_clone = timeout_secs;
             let grace_clone = grace_period_secs;
+            let scenario_clone = scenario.clone();
+            let iteration_clone = iteration_callback.clone();
+            let stop_clone = stop.clone();
 
             // Drop outer tx so supervisor/children control sender lifetime
             drop(tx);
 
             let supervisor = tokio::spawn(async move {
-                let mut child_tokens: Vec<CancellationToken> = Vec::new();
-                let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+                struct VuSlot {
+                    id: u64,
+                    counter: Arc<AtomicU64>,
+                    token: Option<CancellationToken>,
+                    handle: Option<tokio::task::JoinHandle<()>>,
+                }
+
+                let mut slots: Vec<VuSlot> = (0..workers)
+                    .map(|id| VuSlot {
+                        id: id as u64,
+                        counter: Arc::new(AtomicU64::new(0)),
+                        token: None,
+                        handle: None,
+                    })
+                    .collect();
                 let mut reaped_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
                 let mut current_concurrency = 0usize;
                 let start = Instant::now();
@@ -533,6 +662,19 @@ async fn execute_test(
                     let target = profile.target_concurrency(elapsed);
 
                     while current_concurrency < target {
+                        let Some(index) = slots.iter().position(|slot| slot.token.is_none()) else {
+                            break;
+                        };
+                        let vu_id = slots[index].id;
+                        let counter = Arc::clone(&slots[index].counter);
+                        let iteration = iteration_clone.as_ref().map(|callback| IterationRuntime {
+                            vu_id,
+                            counter,
+                            scenario: scenario_clone.clone(),
+                            callback: Arc::clone(callback),
+                            stop: stop_clone.clone(),
+                        });
+
                         let child_token = cancel_clone.child_token();
                         let remaining = total_duration.saturating_sub(elapsed);
 
@@ -546,21 +688,26 @@ async fn execute_test(
                             remaining,
                             timeout_clone,
                             grace_clone,
+                            iteration,
                         );
 
-                        child_tokens.push(child_token);
-                        handles.push(handle);
+                        slots[index].token = Some(child_token);
+                        slots[index].handle = Some(handle);
                         current_concurrency += 1;
                     }
 
                     while current_concurrency > target {
-                        if let Some(token) = child_tokens.pop() {
+                        let Some(index) = slots.iter().rposition(|slot| slot.token.is_some())
+                        else {
+                            break;
+                        };
+                        if let Some(token) = slots[index].token.take() {
                             token.cancel();
-                            if let Some(handle) = handles.pop() {
-                                reaped_handles.push(handle);
-                            }
-                            current_concurrency -= 1;
                         }
+                        if let Some(handle) = slots[index].handle.take() {
+                            reaped_handles.push(handle);
+                        }
+                        current_concurrency -= 1;
                     }
 
                     // Join reaped workers concurrently during scale down
@@ -575,11 +722,15 @@ async fn execute_test(
                 }
 
                 // Clean up remaining workers when load profile completes or cancels
-                for token in &child_tokens {
-                    token.cancel();
+                for slot in &mut slots {
+                    if let Some(token) = slot.token.take() {
+                        token.cancel();
+                    }
                 }
-                for handle in handles {
-                    if let Err(e) = handle.await {
+                for slot in &mut slots {
+                    if let Some(handle) = slot.handle.take()
+                        && let Err(e) = handle.await
+                    {
                         tracing::warn!(error = %e, "worker task panicked during final teardown");
                     }
                 }
@@ -804,11 +955,12 @@ fn build_engine(
             header_map.insert(CONTENT_TYPE, HeaderValue::from_static(ct));
         }
 
-        let client = build_client(pool_size, config.timeout_secs, header_map)
+        let client = build_client(pool_size, config.timeout_secs, header_map.clone())
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(Arc::new(
             protocols::http::HttpEngine::new()
                 .with_client(client)
+                .with_headers(header_map)
                 .with_method(method)
                 .with_body(final_body)
                 .with_chaos(chaos),
@@ -846,18 +998,30 @@ fn db_run_info(config: &TestConfig) -> Option<DbRunInfo> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (config, abort_handle=None))]
+#[pyo3(signature = (config, abort_handle=None, on_iteration=None))]
 fn run_load_test(
     py: Python<'_>,
     config: TestConfig,
     abort_handle: Option<AbortHandle>,
+    on_iteration: Option<Py<PyAny>>,
 ) -> PyResult<metrics::TestSummary> {
+    if let Some(callback) = &on_iteration {
+        if !callback.bind(py).is_callable() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "on_iteration must be callable",
+            ));
+        }
+        ensure_http_iteration_target(&config)?;
+    }
     py.detach(move || {
         let stop = StopController::new(abort_handle);
         ensure_concurrency_limit(config.concurrency)?;
         let url = config.url.clone();
         let chaos = ChaosEngine::new(config.chaos, config.chaos_rate);
         let engine = build_engine(&config, chaos, config.concurrency)?;
+        let scenario = config.scenario.clone().map(Arc::from);
+        let iteration_callback =
+            on_iteration.map(|callback| Arc::new(IterationCallback::new(callback)));
 
         let strategy = ConcurrencyStrategy::Constant {
             concurrency: config.concurrency,
@@ -891,25 +1055,39 @@ fn run_load_test(
             stomp_run_info(&config),
             db_run_info(&config),
             config.timeline_interval_ms,
+            scenario,
+            iteration_callback,
             stop,
         ))
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (config, profile, abort_handle=None))]
+#[pyo3(signature = (config, profile, abort_handle=None, on_iteration=None))]
 fn run_load_profiles(
     py: Python<'_>,
     config: TestConfig,
     profile: LoadProfile,
     abort_handle: Option<AbortHandle>,
+    on_iteration: Option<Py<PyAny>>,
 ) -> PyResult<metrics::TestSummary> {
+    if let Some(callback) = &on_iteration {
+        if !callback.bind(py).is_callable() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "on_iteration must be callable",
+            ));
+        }
+        ensure_http_iteration_target(&config)?;
+    }
     py.detach(move || {
         let stop = StopController::new(abort_handle);
         ensure_concurrency_limit(profile.concurrency_upper_bound())?;
         let url = config.url.clone();
         let chaos = ChaosEngine::new(config.chaos, config.chaos_rate);
         let engine = build_engine(&config, chaos, profile.max_concurrency())?;
+        let scenario = config.scenario.clone().map(Arc::from);
+        let iteration_callback =
+            on_iteration.map(|callback| Arc::new(IterationCallback::new(callback)));
 
         let strategy = ConcurrencyStrategy::Dynamic { profile };
         let graphql_operation_type = config
@@ -940,6 +1118,8 @@ fn run_load_profiles(
             stomp_run_info(&config),
             db_run_info(&config),
             config.timeline_interval_ms,
+            scenario,
+            iteration_callback,
             stop,
         ))
     })
@@ -970,6 +1150,8 @@ fn _strobengine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_load_profiles, m)?)?;
     m.add_function(wrap_pyfunction!(build_report_artifact_dict, m)?)?;
     m.add_class::<AbortHandle>()?;
+    m.add_class::<IterationContext>()?;
+    m.add_class::<HttpOverrides>()?;
     m.add("AbortedError", m.py().get_type::<AbortedError>())?;
     m.add_class::<config::TestConfig>()?;
     m.add_class::<config::LoadProfile>()?;
@@ -1121,6 +1303,7 @@ mod tests {
             Duration::from_secs(2),
             1,
             1,
+            None,
         );
 
         tokio::time::timeout(Duration::from_secs(15), handle)
@@ -1179,6 +1362,7 @@ mod tests {
             Duration::from_secs(30),
             1,
             5,
+            None,
         );
 
         engine.started.notified().await;
@@ -1213,6 +1397,7 @@ mod tests {
             Duration::from_secs(30),
             30,
             1,
+            None,
         );
 
         engine.started.notified().await;
@@ -1244,6 +1429,7 @@ mod tests {
             Duration::from_secs(30),
             1,
             0,
+            None,
         );
 
         engine.started.notified().await;
@@ -1298,6 +1484,8 @@ mod tests {
                     None,
                     None,
                     0,
+                    None,
+                    None,
                     stop,
                 )
                 .await
@@ -1344,6 +1532,8 @@ mod tests {
                     None,
                     None,
                     0,
+                    None,
+                    None,
                     stop,
                 )
                 .await
@@ -1392,6 +1582,7 @@ mod tests {
             Duration::from_secs(30),
             1,
             5,
+            None,
         );
 
         engine.started.notified().await;
@@ -1424,6 +1615,7 @@ mod tests {
             Duration::from_secs(30),
             30,
             30,
+            None,
         );
 
         engine.started.notified().await;
@@ -1457,6 +1649,7 @@ mod tests {
             Duration::from_secs(30),
             1,
             1,
+            None,
         );
 
         tokio::time::timeout(Duration::from_secs(2), handle)

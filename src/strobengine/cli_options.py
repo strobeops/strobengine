@@ -90,6 +90,10 @@ SeedOpt = Annotated[
         help="Run seed for deterministic Python-side per-VU data (chaos unaffected)",
     ),
 ]
+ScenarioOpt = Annotated[
+    str | None,
+    typer.Option("--scenario", help="Optional run/scenario label"),
+]
 GracePeriodOpt = Annotated[
     int,
     typer.Option(
@@ -487,6 +491,7 @@ COMMON_OPTION_SPECS: list[OptionSpec] = [
     ("header", HeaderOpt, None),
     ("chaos", ChaosOpt, RequestOptions.chaos),
     ("test_seed", SeedOpt, RequestOptions.test_seed),
+    ("scenario", ScenarioOpt, RequestOptions.scenario),
     ("grace_period", GracePeriodOpt, RequestOptions.grace_period),
     ("no_progress", NoProgressOpt, RequestOptions.no_progress),
     ("json_output", JsonOutputOpt, False),
@@ -640,7 +645,9 @@ _CLI_ALIASES: dict[str, str] = {
     "stomp_header": "stomp_headers",
     "db_param": "db_params",
 }
-_HIDDEN_CLI_FIELDS = frozenset({"chaos_rate", "headers", "stomp_headers", "db_params"})
+_HIDDEN_CLI_FIELDS = frozenset(
+    {"chaos_rate", "headers", "stomp_headers", "db_params", "on_iteration"}
+)
 
 _REQUEST_FIELDS = frozenset(
     ({field.name for field in fields(RequestOptions)} - _HIDDEN_CLI_FIELDS)

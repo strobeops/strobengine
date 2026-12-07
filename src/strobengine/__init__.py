@@ -1,6 +1,8 @@
 from strobengine._strobengine import (
     AbortedError,
     AbortHandle,
+    HttpOverrides,
+    IterationContext,
     LoadProfile,
     TestConfig,
     TestSummary,
@@ -13,6 +15,8 @@ from strobengine.engine import RequestOptions, StrobEngine
 __all__ = [
     "AbortHandle",
     "AbortedError",
+    "HttpOverrides",
+    "IterationContext",
     "LoadProfile",
     "RequestOptions",
     "StrobEngine",
