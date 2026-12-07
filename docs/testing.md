@@ -35,6 +35,13 @@ Rust chaos remains driven by `fastrand` and is not affected by this seed.
 CPython does not guarantee every higher-level `random.Random` method across
 interpreter versions; pin the Python version when replaying exact streams.
 
+## Per-iteration callbacks
+
+`RequestOptions(on_iteration=...)` receives a `(vu_id, iter, scenario)` context
+and can return HTTP request overrides. Use it for per-VU accounts or payloads;
+prefer `rng_for` or precomputed tables when throughput matters. See
+[Per-Iteration Context and HTTP Overrides](iteration-context.md).
+
 ## Test Structure
 
 | Directory | Scope | Description |
@@ -44,6 +51,7 @@ interpreter versions; pin the Python version when replaying exact streams.
 | `tests/test_logging.py` | Unit | Log level resolution (`_resolve_log_level`) |
 | `tests/test_reporter.py` | Unit | `format_number`, `error_rate`, `print_summary`, rich fallback |
 | `tests/test_pyi_fidelity.py` | Unit | `.pyi` stub vs Rust bindings: field mutability, `TestConfig` init signature |
+| `tests/test_iteration_context.py` | Integration | Per-VU identity, HTTP overrides, callback failures, local echo server |
 | `tests/test_report_boundaries.py` | Unit | Report boundary contracts: no `getattr` defaults, Protocol/TypedDict key parity |
 | `tests/e2e/` | E2E | Full stack: Rust engine -> aiohttp mock server -> `TestSummary` assertions |
 

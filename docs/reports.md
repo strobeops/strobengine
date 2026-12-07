@@ -37,7 +37,7 @@ These flags appear on all three subcommands (`load`, `stress`, `spike`):
 | Section | Key Fields |
 |---------|------------|
 | `metadata` | `timestamp`, `duration_secs`, `target_url`, `stopped`, `stop_reason`, `cli_options`, `system_info` |
-| `cli_options` | `method`, `concurrency`, `timeout_secs`, `chaos`, `chaos_rate`, `test_seed`, `body`, `headers` |
+| `cli_options` | `method`, `concurrency`, `timeout_secs`, `chaos`, `chaos_rate`, `test_seed`, `scenario`, `body`, `headers` |
 | `system_info` | `hostname`, `platform`, `version` |
 | `summary` | `total_requests`, `successful_requests`, `failed_requests`, `rps`, `bytes_transferred` |
 | `latency_percentiles` | `p50_us`, `p90_us`, `p95_us`, `p99_us`, `p99_99_us`, `min_us`, `max_us`, `mean_us`, `std_dev_us` |

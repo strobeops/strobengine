@@ -35,6 +35,7 @@ described in [Distributed Load Testing](distributed.md).
 | `-t`, `--timeout` | `10` | Per-request timeout in seconds |
 | `--grace-period` | `5` | Max seconds to drain in-flight iterations after a stop (0 = immediate) |
 | `--seed` | `0` | Run seed for deterministic Python-side per-VU data (chaos unaffected) |
+| `--scenario` | none | Optional run/scenario label recorded in reports |
 | `--method` | `GET` | HTTP method (GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS) |
 | `--body` | none | Request body (raw string) |
 | `--form` | none | Form data body (e.g. key1=val1&key2=val2) |
@@ -92,6 +93,7 @@ described in [Distributed Load Testing](distributed.md).
 | `-t`, `--timeout` | `10` | Per-request timeout in seconds |
 | `--grace-period` | `5` | Max seconds to drain in-flight iterations after a stop (0 = immediate) |
 | `--seed` | `0` | Run seed for deterministic Python-side per-VU data (chaos unaffected) |
+| `--scenario` | none | Optional run/scenario label recorded in reports |
 | `--method` | `GET` | HTTP method (GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS) |
 | `--body` | none | Request body (raw string) |
 | `--form` | none | Form data body (e.g. key1=val1&key2=val2) |
@@ -150,6 +152,7 @@ described in [Distributed Load Testing](distributed.md).
 | `-t`, `--timeout` | `10` | Per-request timeout in seconds |
 | `--grace-period` | `5` | Max seconds to drain in-flight iterations after a stop (0 = immediate) |
 | `--seed` | `0` | Run seed for deterministic Python-side per-VU data (chaos unaffected) |
+| `--scenario` | none | Optional run/scenario label recorded in reports |
 | `--method` | `GET` | HTTP method (GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS) |
 | `--body` | none | Request body (raw string) |
 | `--form` | none | Form data body (e.g. key1=val1&key2=val2) |
