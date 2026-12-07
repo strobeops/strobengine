@@ -5,10 +5,12 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::Method;
+use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::Url;
 
 use crate::chaos::{ChaosEngine, ChaosFault};
 use crate::metrics::RequestMetric;
+use crate::overrides::{RequestOverrides, apply_form_content_type};
 
 use super::{ProtocolEngine, WorkerSession};
 
@@ -20,6 +22,7 @@ pub struct HttpEngine {
     client: reqwest::Client,
     method: Method,
     body: Option<Bytes>,
+    headers: HeaderMap,
     chaos: ChaosEngine,
 }
 
@@ -35,6 +38,7 @@ impl HttpEngine {
             client: reqwest::Client::new(),
             method: Method::GET,
             body: None,
+            headers: HeaderMap::new(),
             chaos: ChaosEngine::default(),
         }
     }
@@ -51,6 +55,13 @@ impl HttpEngine {
 
     pub fn with_body(mut self, body: Option<Bytes>) -> Self {
         self.body = body;
+        self
+    }
+
+    /// Record the client's default headers so override requests can preserve
+    /// configured content types while still replacing same-name values.
+    pub fn with_headers(mut self, headers: HeaderMap) -> Self {
+        self.headers = headers;
         self
     }
 
@@ -155,6 +166,46 @@ impl ProtocolEngine for HttpEngine {
             }
         }
     }
+
+    async fn execute_iteration_with_overrides(
+        &self,
+        target_url: &str,
+        ctx: &mut dyn WorkerSession,
+        overrides: &RequestOverrides,
+    ) -> RequestMetric {
+        let req_start = Instant::now();
+        let target = overrides.url.as_deref().unwrap_or(target_url);
+        let Some(session) = ctx.as_any_mut().downcast_mut::<HttpSession>() else {
+            return self
+                .execute_iteration_overridden(target_url, overrides)
+                .await;
+        };
+        match session.resolve(target) {
+            Ok(url) => self.execute_with_overrides(req_start, url, overrides).await,
+            Err(e) => {
+                tracing::error!(error = %e, "failed to parse URL");
+                RequestMetric::error(req_start.elapsed().as_micros(), None)
+            }
+        }
+    }
+
+    async fn execute_iteration_overridden(
+        &self,
+        target_url: &str,
+        overrides: &RequestOverrides,
+    ) -> RequestMetric {
+        let req_start = Instant::now();
+        let target = overrides.url.as_deref().unwrap_or(target_url);
+        let parsed_url = match Url::parse(target) {
+            Ok(url) => url,
+            Err(e) => {
+                tracing::error!(error = %e, "failed to parse URL");
+                return RequestMetric::error(req_start.elapsed().as_micros(), None);
+            }
+        };
+        self.execute_with_overrides(req_start, parsed_url, overrides)
+            .await
+    }
 }
 
 impl HttpEngine {
@@ -163,10 +214,61 @@ impl HttpEngine {
     /// reqwest requires an owned `Url` per request, so the cached value is
     /// cloned once here; the expensive parse is not repeated.
     async fn execute_with_url(&self, req_start: Instant, url: Url) -> RequestMetric {
+        self.execute_with_request(
+            req_start,
+            url,
+            &self.method,
+            self.body.as_ref(),
+            false,
+            &HeaderMap::new(),
+        )
+        .await
+    }
+
+    async fn execute_with_overrides(
+        &self,
+        req_start: Instant,
+        url: Url,
+        overrides: &RequestOverrides,
+    ) -> RequestMetric {
+        let method = overrides.method.as_ref().unwrap_or(&self.method);
+        let (body, is_form) = match (&overrides.form, &overrides.body) {
+            (Some(form), _) => (Some(form), true),
+            (None, Some(body)) => (Some(body), false),
+            (None, None) => (self.body.as_ref(), false),
+        };
+
+        self.execute_with_request(req_start, url, method, body, is_form, &overrides.headers)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_with_request(
+        &self,
+        req_start: Instant,
+        url: Url,
+        method: &Method,
+        body: Option<&Bytes>,
+        is_form: bool,
+        overrides: &HeaderMap,
+    ) -> RequestMetric {
         let base_request = |url: Url| {
-            let mut req = self.client.request(self.method.clone(), url);
-            if let Some(ref b) = self.body {
-                req = req.body(b.clone());
+            let mut headers = overrides.clone();
+            if is_form {
+                apply_form_content_type(&mut headers);
+            } else if body.is_some()
+                && !self.headers.contains_key(CONTENT_TYPE)
+                && !headers.contains_key(CONTENT_TYPE)
+            {
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            }
+
+            let mut req = self.client.request(method.clone(), url);
+            if let Some(body) = body {
+                req = req.body(body.clone());
+            }
+            if !headers.is_empty() {
+                req = req.headers(headers);
             }
             req
         };
@@ -180,8 +282,7 @@ impl HttpEngine {
             }
             Some(ChaosFault::CorruptedPayload) => {
                 tracing::trace!("chaos: corrupted payload injected");
-                self.client
-                    .request(self.method.clone(), url)
+                base_request(url)
                     .header(CHAOS_HEADER, "corrupted-payload")
                     .body(CORRUPTED_BODY)
             }

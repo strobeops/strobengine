@@ -12,6 +12,7 @@
 - [Examples](../examples/README.md) -- Runnable snippets for every supported protocol
 - [CLI Reference](cli.md) -- All subcommands, flags, and options
 - [HTTP Methods](http_methods.md) -- Supported HTTP methods, request bodies, headers, performance
+- [Iteration Context](iteration-context.md) -- Per-VU context, HTTP request overrides, callback performance
 - [WebSocket Load Testing](websockets.md) -- WS/WSS modes, pub/sub broadcasting, custom payloads, headers, metrics
 - [gRPC Load Testing](grpc.md) -- Unary calls, protobuf payloads, deadline, chaos
 - [HTTP/3 Load Testing](http3.md) -- QUIC transport, 0-RTT resumption, loss recovery metrics

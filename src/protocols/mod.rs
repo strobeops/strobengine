@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use crate::chaos::ChaosEngine;
 use crate::config::TestConfig;
 use crate::metrics::RequestMetric;
+use crate::overrides::RequestOverrides;
 
 /// Errors that can occur during protocol engine construction.
 #[derive(Debug)]
@@ -95,6 +96,27 @@ pub trait ProtocolEngine: Send + Sync {
         &self,
         target_url: &str,
         _ctx: &mut dyn WorkerSession,
+    ) -> RequestMetric {
+        self.execute_iteration(target_url).await
+    }
+
+    /// Execute one iteration with per-iteration overrides and worker-local
+    /// state. Engines that do not support overrides ignore them; callers reject
+    /// callbacks for those protocols before the run starts.
+    async fn execute_iteration_with_overrides(
+        &self,
+        target_url: &str,
+        _ctx: &mut dyn WorkerSession,
+        _overrides: &RequestOverrides,
+    ) -> RequestMetric {
+        self.execute_iteration_with_context(target_url, _ctx).await
+    }
+
+    /// Stateless override fallback used when no worker context is available.
+    async fn execute_iteration_overridden(
+        &self,
+        target_url: &str,
+        _overrides: &RequestOverrides,
     ) -> RequestMetric {
         self.execute_iteration(target_url).await
     }

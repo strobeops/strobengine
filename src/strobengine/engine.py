@@ -1,6 +1,8 @@
 import asyncio
+import inspect
 import random
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -8,6 +10,8 @@ from typing import Any
 
 from strobengine._strobengine import (
     AbortHandle,
+    HttpOverrides,
+    IterationContext,
     LoadProfile,
     SoapVersion,
     StompAck,
@@ -93,6 +97,9 @@ _TEST_CONFIG_RENAMES: dict[str, str] = {
     "grace_period": "grace_period_secs",
 }
 
+# Python-only fields that are forwarded to the Rust entry points separately.
+_TEST_CONFIG_EXCLUDED: frozenset[str] = frozenset({"on_iteration"})
+
 # Fields whose Python enum must be translated to a native PyO3 enum value.
 _TEST_CONFIG_ENUMS: dict[str, tuple[dict[Any, Any], Any]] = {
     "ws_mode": (_WS_MODE_MAP, WsMode.handshake()),
@@ -163,6 +170,8 @@ class RequestOptions:
     db_max_rows: int | None = None
     db_params: list[str] | None = None
     test_seed: int = DEFAULT_TEST_SEED
+    scenario: str | None = None
+    on_iteration: Callable[[IterationContext], HttpOverrides | None] | None = None
     grace_period: int = DEFAULT_GRACE_PERIOD_SECS
 
     def __post_init__(self) -> None:
@@ -172,6 +181,11 @@ class RequestOptions:
             raise ValueError("test_seed must be between 0 and 2**64 - 1")
         if self.grace_period < 0:
             raise ValueError("grace_period must be >= 0")
+        if self.on_iteration is not None:
+            if not callable(self.on_iteration):
+                raise TypeError("on_iteration must be callable")
+            if inspect.iscoroutinefunction(self.on_iteration):
+                raise TypeError("on_iteration must be a synchronous callable")
 
     def rng_for(self, vu_id: int, iter: int) -> random.Random:
         """Return the deterministic stream for a VU/iteration.
@@ -190,6 +204,8 @@ def _test_config_options(opts: RequestOptions) -> dict[str, Any]:
     """
     kwargs: dict[str, Any] = {}
     for field in fields(RequestOptions):
+        if field.name in _TEST_CONFIG_EXCLUDED:
+            continue
         value: Any = getattr(opts, field.name)
         enum_spec = _TEST_CONFIG_ENUMS.get(field.name)
         if enum_spec is not None:
@@ -349,9 +365,18 @@ class StrobEngine:
             self._abort_handle = handle
         try:
             if self._profile is not None:
-                summary = run_load_profiles(self.config, self._profile, handle)
+                summary = run_load_profiles(
+                    self.config,
+                    self._profile,
+                    handle,
+                    self._options.on_iteration,
+                )
             else:
-                summary = run_load_test(self.config, handle)
+                summary = run_load_test(
+                    self.config,
+                    handle,
+                    self._options.on_iteration,
+                )
             enriched = self._enrich_summary(summary)
             # Persist artifact (single owner, always with enriched metadata)
             if not self._options.no_save:

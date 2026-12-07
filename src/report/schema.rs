@@ -159,6 +159,8 @@ pub struct CliOptions {
     pub chaos_rate: f32,
     #[serde(default)]
     pub test_seed: u64,
+    #[serde(default)]
+    pub scenario: Option<String>,
     pub body: Option<String>,
     pub headers: Option<Vec<(String, String)>>,
     pub slo_p95_ms: Option<f64>,
@@ -332,6 +334,7 @@ impl ReportArtifact {
                     chaos: config.chaos,
                     chaos_rate: config.chaos_rate,
                     test_seed: config.test_seed,
+                    scenario: config.scenario.clone(),
                     body: config.body.clone(),
                     headers: config.headers.clone(),
                     slo_p95_ms: config.slo_p95_ms,
@@ -446,6 +449,7 @@ mod tests {
                     chaos: false,
                     chaos_rate: 0.1,
                     test_seed: 0,
+                    scenario: None,
                     body: None,
                     headers: Some(vec![(
                         "Authorization".to_string(),
@@ -939,6 +943,7 @@ mod tests {
             None,
             0,
             5,
+            None,
         )
         .unwrap();
 
@@ -1094,6 +1099,7 @@ mod tests {
             None,
             0,
             5,
+            None,
         )
         .unwrap();
 

@@ -161,6 +161,8 @@ pub struct TestConfig {
     #[pyo3(get, set)]
     pub test_seed: u64,
     #[pyo3(get, set)]
+    pub scenario: Option<String>,
+    #[pyo3(get, set)]
     pub no_progress: bool,
     #[pyo3(get, set)]
     pub method: String,
@@ -336,6 +338,7 @@ impl TestConfig {
         db_params=None,
         test_seed=0u64,
         grace_period_secs=5u64,
+        scenario=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -401,6 +404,7 @@ impl TestConfig {
         db_params: Option<Vec<String>>,
         test_seed: u64,
         grace_period_secs: u64,
+        scenario: Option<String>,
     ) -> PyResult<Self> {
         let config = Self {
             url,
@@ -464,6 +468,7 @@ impl TestConfig {
             db_max_rows,
             db_params,
             test_seed,
+            scenario,
             grace_period_secs,
         };
         config.validate()?;
@@ -627,6 +632,7 @@ pub struct TestConfigBuilder {
     chaos: bool,
     chaos_rate: f32,
     test_seed: u64,
+    scenario: Option<String>,
     no_progress: bool,
     method: String,
     body: Option<String>,
@@ -694,6 +700,7 @@ impl Default for TestConfigBuilder {
             chaos: false,
             chaos_rate: DEFAULT_CHAOS_RATE,
             test_seed: 0,
+            scenario: None,
             no_progress: false,
             method: "GET".to_string(),
             body: None,
@@ -786,6 +793,10 @@ impl TestConfigBuilder {
     }
     pub fn test_seed(mut self, v: u64) -> Self {
         self.test_seed = v;
+        self
+    }
+    pub fn scenario(mut self, v: Option<String>) -> Self {
+        self.scenario = v;
         self
     }
     pub fn no_progress(mut self, v: bool) -> Self {
@@ -1015,6 +1026,7 @@ impl TestConfigBuilder {
             chaos: self.chaos,
             chaos_rate: self.chaos_rate,
             test_seed: self.test_seed,
+            scenario: self.scenario,
             no_progress: self.no_progress,
             method: self.method,
             body: self.body,
@@ -1366,6 +1378,7 @@ mod tests {
             None,
             0,
             5,
+            None,
         )
         .unwrap();
         assert_eq!(c.url, "http://127.0.0.1:8080");
@@ -1441,6 +1454,7 @@ mod tests {
             None,
             42,
             7,
+            None,
         )
         .unwrap();
         assert_eq!(c.concurrency, 50);

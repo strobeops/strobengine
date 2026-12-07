@@ -85,9 +85,9 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 *Target Focus: Per-iteration data injection, deterministic data, and safe lifecycle control for pytest-driven load*
 
 > Existing pieces: per-iteration timeouts/session shutdown, distributed STOP/ABORT
-> plumbing, deterministic per-VU RNG, graceful drain, the Python abort handle, and
-> partial-summary lifecycle semantics are already present. The remaining gap is
-> per-VU context/HTTP overrides; all-protocol overrides and scenarios are later work.
+> plumbing, deterministic per-VU RNG, graceful drain, the Python abort handle,
+> partial-summary lifecycle semantics, and per-VU HTTP overrides. All-protocol
+> overrides and named scenarios are later work.
 
 - [x] **Per-VU deterministic RNG** `[P1]`
   - [x] Add a run-level `test_seed` (`RequestOptions`/CLI `--seed`, `TestConfig`) and derive a stable seed from `(test_seed, vu_id, iter)`.
@@ -104,12 +104,12 @@ This document outlines the planned trajectory and upcoming feature epics for **s
   - [x] Unify local and distributed semantics; first SIGINT = graceful stop, second = abort.
   - [x] Test drain, grace-timeout fallback, cross-thread abort, and partial metrics.
 
-- [ ] **Per-VU iteration context and HTTP request overrides** `[P1]`
-  - [ ] Add stable `vu_id` slots and per-VU `iter` counters for constant and dynamic profiles; include an optional run/scenario label.
-  - [ ] Add an opt-in Python `on_iteration(context)` callback returning HTTP request overrides (`url`, `method`, `headers`, `body`, `form`).
-  - [ ] Apply overrides in the HTTP engine; define callback exception handling and GIL/throughput caveats.
-  - [ ] Expose context/overrides in the Python API and pyi; document the high-RPS cost and prefer precomputed data for throughput-sensitive runs.
-  - [ ] Test per-VU/iter values, override application, dynamic-profile identity, and callback errors.
+- [x] **Per-VU iteration context and HTTP request overrides** `[P1]`
+  - [x] Add stable `vu_id` slots and per-VU `iter` counters for constant and dynamic profiles; include an optional run/scenario label.
+  - [x] Add an opt-in Python `on_iteration(context)` callback returning HTTP request overrides (`url`, `method`, `headers`, `body`, `form`).
+  - [x] Apply overrides in the HTTP engine; define callback exception handling and GIL/throughput caveats.
+  - [x] Expose context/overrides in the Python API and pyi; document the high-RPS cost and prefer precomputed data for throughput-sensitive runs.
+  - [x] Test per-VU/iter values, override application, dynamic-profile identity, and callback errors.
 
 - [ ] **All-protocol overrides** `[P2]`
   - [ ] Extend per-iteration overrides to WebSocket, gRPC, GraphQL/SOAP, SSE, STOMP, and database engines where meaningful.

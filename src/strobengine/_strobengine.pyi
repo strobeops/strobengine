@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any
 
 class AbortHandle:
@@ -7,6 +8,40 @@ class AbortHandle:
     def reason(self) -> str | None: ...
 
 class AbortedError(Exception): ...
+
+class IterationContext:
+    def __init__(
+        self,
+        vu_id: int,
+        iter: int,
+        scenario: str | None = None,
+    ) -> None: ...
+    @property
+    def vu_id(self) -> int: ...
+    @property
+    def iter(self) -> int: ...
+    @property
+    def scenario(self) -> str | None: ...
+
+class HttpOverrides:
+    def __init__(
+        self,
+        url: str | None = None,
+        method: str | None = None,
+        headers: list[tuple[str, str]] | None = None,
+        body: str | None = None,
+        form: list[tuple[str, str]] | None = None,
+    ) -> None: ...
+    @property
+    def url(self) -> str | None: ...
+    @property
+    def method(self) -> str | None: ...
+    @property
+    def headers(self) -> list[tuple[str, str]] | None: ...
+    @property
+    def body(self) -> str | None: ...
+    @property
+    def form(self) -> list[tuple[str, str]] | None: ...
 
 class WsMode:
     @staticmethod
@@ -67,6 +102,7 @@ class TestConfig:
     chaos: bool
     chaos_rate: float
     test_seed: int
+    scenario: str | None
     no_progress: bool
     method: str
     body: str | None
@@ -185,6 +221,7 @@ class TestConfig:
         db_params: list[str] | None = None,
         test_seed: int = 0,
         grace_period_secs: int = 5,
+        scenario: str | None = None,
     ) -> None: ...
 
 class SystemMetrics:
@@ -495,12 +532,15 @@ class TestSummary:
 
 def init_logging(level: str, log_file: str | None = None) -> None: ...
 def run_load_test(
-    config: TestConfig, abort_handle: AbortHandle | None = None
+    config: TestConfig,
+    abort_handle: AbortHandle | None = None,
+    on_iteration: Callable[[IterationContext], HttpOverrides | None] | None = None,
 ) -> TestSummary: ...
 def run_load_profiles(
     config: TestConfig,
     profile: LoadProfile,
     abort_handle: AbortHandle | None = None,
+    on_iteration: Callable[[IterationContext], HttpOverrides | None] | None = None,
 ) -> TestSummary: ...
 def build_report_artifact_dict(
     summary: TestSummary, config: TestConfig
