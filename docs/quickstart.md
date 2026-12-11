@@ -99,6 +99,18 @@ For async contexts (FastAPI, Typer, etc.):
 summary = await engine.run_async()
 ```
 
+### Concurrent Multi-Target Runs
+
+```python
+from strobengine import run_many
+
+result = run_many([engine_a, engine_b])
+print(result.aggregate.total_requests, result.aggregate.requests_per_second)
+```
+
+See [Concurrent Multi-Target Runs](run-many.md) for per-engine results,
+aggregate limitations, failure policies, and cancellation behavior.
+
 ## CLI Usage
 
 ```bash

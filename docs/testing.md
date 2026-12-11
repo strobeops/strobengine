@@ -52,6 +52,7 @@ prefer `rng_for` or precomputed tables when throughput matters. See
 | `tests/test_reporter.py` | Unit | `format_number`, `error_rate`, `print_summary`, rich fallback |
 | `tests/test_pyi_fidelity.py` | Unit | `.pyi` stub vs Rust bindings: field mutability, `TestConfig` init signature |
 | `tests/test_iteration_context.py` | Integration | Per-VU identity, HTTP overrides, callback failures, local echo server |
+| `tests/test_run_many.py` | Integration | Concurrent engine orchestration, aggregate metrics, fail-fast and cancellation |
 | `tests/test_report_boundaries.py` | Unit | Report boundary contracts: no `getattr` defaults, Protocol/TypedDict key parity |
 | `tests/e2e/` | E2E | Full stack: Rust engine -> aiohttp mock server -> `TestSummary` assertions |
 

@@ -73,7 +73,7 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 *Target Focus: Concurrent Load Generation & Scripted Parallelism*
 
 - [x] Intra-test worker task concurrency (`-c`/`--workers` mapped to Tokio async threads). `[v0.1.0]`
-- [ ] Multi-target script orchestrator (`asyncio.gather` execution across multiple concurrent `StrobEngine` instances). `[P1]`
+- [x] Multi-target script orchestrator (`run_many` / `asyncio.gather` execution across multiple concurrent `StrobEngine` instances). `[P1]`
 - [ ] Native multi-URL target parsing & concurrent execution via CLI. `[P1]`
 - [ ] Process-level parallel execution runner integration (`pytest-xdist` parallel test pool orchestration). `[P2]`
 
