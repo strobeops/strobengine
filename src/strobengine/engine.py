@@ -396,6 +396,12 @@ class StrobEngine:
                 if self._abort_handle is handle:
                     self._abort_handle = None
 
+    @property
+    def is_running(self) -> bool:
+        """Return ``True`` while a run is active for this engine."""
+        with self._abort_lock:
+            return self._abort_handle is not None
+
     def abort(self, reason: str | None = None) -> None:
         """Abort the active run, if any, and let teardown finish cleanly."""
         with self._abort_lock:
