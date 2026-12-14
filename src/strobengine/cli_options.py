@@ -52,7 +52,7 @@ OptionSpec = tuple[str, Any, Any]
 
 # --- Positional argument --------------------------------------------------
 
-UrlArg = Annotated[str, typer.Argument(help="Target HTTP/HTTPS URL")]
+UrlsArg = Annotated[list[str], typer.Argument(help="Target URL(s)")]
 
 # --- Shared options (identical across all three subcommands) --------------
 
@@ -104,6 +104,14 @@ GracePeriodOpt = Annotated[
 ]
 NoProgressOpt = Annotated[
     bool, typer.Option("--no-progress", help="Suppress live progress output")
+]
+MaxParallelOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--max-parallel",
+        min=1,
+        help="Maximum target URLs to run simultaneously (default: all)",
+    ),
 ]
 JsonOutputOpt = Annotated[bool, typer.Option("--json", help="Output raw JSON results")]
 VerboseOpt = Annotated[
@@ -494,6 +502,7 @@ COMMON_OPTION_SPECS: list[OptionSpec] = [
     ("scenario", ScenarioOpt, RequestOptions.scenario),
     ("grace_period", GracePeriodOpt, RequestOptions.grace_period),
     ("no_progress", NoProgressOpt, RequestOptions.no_progress),
+    ("max_parallel", MaxParallelOpt, None),
     ("json_output", JsonOutputOpt, False),
     ("verbose", VerboseOpt, 0),
     ("quiet", QuietOpt, False),
