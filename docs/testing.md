@@ -47,7 +47,7 @@ prefer `rng_for` or precomputed tables when throughput matters. See
 | Directory | Scope | Description |
 |-----------|-------|-------------|
 | `tests/test_engine.py` | Unit | `StrobEngine` config, factory methods, run dispatch (mocked Rust layer) |
-| `tests/test_cli.py` | Integration | CLI subcommands via `typer.testing.CliRunner` against `local_server` |
+| `tests/test_cli.py` | Integration | CLI subcommands, multi-target execution, exports via `typer.testing.CliRunner` against `local_server` |
 | `tests/test_logging.py` | Unit | Log level resolution (`_resolve_log_level`) |
 | `tests/test_reporter.py` | Unit | `format_number`, `error_rate`, `print_summary`, rich fallback |
 | `tests/test_pyi_fidelity.py` | Unit | `.pyi` stub vs Rust bindings: field mutability, `TestConfig` init signature |

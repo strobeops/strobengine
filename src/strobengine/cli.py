@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Annotated, Any
 
 import typer
@@ -10,14 +10,15 @@ from typer.main import get_command
 
 from strobengine._strobengine import AbortedError, init_logging
 from strobengine.engine import RequestOptions, StrobEngine
+from strobengine.runner import RunManyResult, run_many
 
-from .cli_export import ExportOptions, _output_results
+from .cli_export import ExportOptions, _output_many_results, _output_results
 from .cli_options import (
     _REQUEST_FIELDS,
     LOAD_OPTION_SPECS,
     SPIKE_OPTION_SPECS,
     STRESS_OPTION_SPECS,
-    UrlArg,
+    UrlsArg,
     _build_request_options,
     _parse_headers,
     _validate_method,
@@ -130,9 +131,74 @@ def _global_options(
 # failures, and report/file I/O. Anything else is a programming error.
 _USER_FACING_ERRORS = (ValueError, RuntimeError, OSError)
 
+_PROTOCOL_FAMILIES: dict[str, str] = {
+    "http": "http",
+    "https": "http",
+    "ws": "ws",
+    "wss": "ws",
+    "grpc": "grpc",
+    "grpcs": "grpc",
+    "http3": "http3",
+    "stomp": "stomp",
+    "stomps": "stomp",
+    "postgres": "db",
+    "postgresql": "db",
+    "mysql": "db",
+    "mariadb": "db",
+    "sqlite": "db",
+}
+
+
+def _protocol_family(url: str) -> str:
+    scheme = url.split(":", 1)[0].lower()
+    return _PROTOCOL_FAMILIES.get(scheme, scheme)
+
+
+def _validate_target_urls(urls: Sequence[str]) -> None:
+    if not urls:
+        raise typer.BadParameter("at least one target URL is required")
+    if any(not url.strip() for url in urls):
+        raise typer.BadParameter("target URLs must not be empty")
+
+    families = {_protocol_family(url) for url in urls}
+    if len(families) > 1:
+        raise typer.BadParameter("all target URLs must use the same protocol family")
+
+
+def _validate_multi_target_options(
+    urls: Sequence[str],
+    *,
+    compare_to: str | None,
+    html_output: str | None,
+    export_markdown: str | None,
+    export_junit: str | None,
+    export_csv: str | None,
+) -> None:
+    if len(urls) < 2:
+        return
+    if compare_to:
+        raise typer.BadParameter(
+            "--compare-to is only supported for a single target URL"
+        )
+
+    unsupported = [
+        flag
+        for flag, value in (
+            ("--html", html_output),
+            ("--markdown", export_markdown),
+            ("--junit", export_junit),
+            ("--csv", export_csv),
+        )
+        if value
+    ]
+    if unsupported:
+        raise typer.BadParameter(
+            f"{', '.join(unsupported)} exports are only supported for a single target URL"
+        )
+
 
 def _run_load_test(
-    url: str,
+    urls: Sequence[str],
     options: RequestOptions,
     engine_factory: Callable[..., StrobEngine],
     json_output: bool = False,
@@ -144,8 +210,20 @@ def _run_load_test(
     export_markdown: str | None = None,
     export_junit: str | None = None,
     export_csv: str | None = None,
+    max_parallel: int | None = None,
 ) -> None:
     """Consolidated runner across load, stress, and spike subcommands."""
+    url_list = list(urls)
+    _validate_target_urls(url_list)
+    _validate_multi_target_options(
+        url_list,
+        compare_to=compare_to,
+        html_output=html_output,
+        export_markdown=export_markdown,
+        export_junit=export_junit,
+        export_csv=export_csv,
+    )
+
     # Suppress logging when JSON output is requested
     if json_output:
         _configure_logging("off", log_file)
@@ -156,9 +234,16 @@ def _run_load_test(
     # surface FFI errors as ValueError/RuntimeError; present expected failures
     # cleanly instead of a raw traceback. Programming errors and
     # KeyboardInterrupt propagate.
+    engine: StrobEngine | None = None
+    summary = None
+    many: RunManyResult | None = None
     try:
-        engine = engine_factory(url=url, options=options)
-        summary = engine.run()
+        if len(url_list) == 1:
+            engine = engine_factory(url=url_list[0], options=options)
+            summary = engine.run()
+        else:
+            engines = [engine_factory(url=url, options=options) for url in url_list]
+            many = run_many(engines, max_concurrency=max_parallel)
     except typer.Exit:
         raise
     except AbortedError as e:
@@ -183,12 +268,17 @@ def _run_load_test(
         json_output=json_output,
     )
     try:
-        _output_results(
-            summary,
-            engine.get_config(),
-            exports,
-            saved_report_path=engine.saved_report_path,
-        )
+        if many is not None:
+            _output_many_results(many, exports)
+        else:
+            if engine is None or summary is None:
+                raise RuntimeError("single-target run state missing")
+            _output_results(
+                summary,
+                engine.get_config(),
+                exports,
+                saved_report_path=engine.saved_report_path,
+            )
     except typer.Exit:
         raise
     except _USER_FACING_ERRORS as e:
@@ -197,8 +287,17 @@ def _run_load_test(
         typer.echo(f"Error: report generation failed: {e}", err=True)
         raise typer.Exit(1) from None
 
-    if summary.stopped:
-        reason = summary.stop_reason or "stop requested"
+    if many is not None:
+        stopped = many.aggregate.stopped
+        stop_reason = many.aggregate.stop_reason
+    else:
+        if summary is None:
+            raise RuntimeError("single-target run state missing")
+        stopped = summary.stopped
+        stop_reason = summary.stop_reason
+
+    if stopped:
+        reason = stop_reason or "stop requested"
         typer.echo(
             f"Run stopped before completion ({reason}); results are partial.",
             err=True,
@@ -206,30 +305,31 @@ def _run_load_test(
         raise typer.Exit(130)
 
 
-@app.command()
+@app.command(context_settings={"allow_interspersed_args": True})
 @with_command_options(*LOAD_OPTION_SPECS)
-def load(url: UrlArg, **opts: Any) -> None:
+def load(urls: UrlsArg, **opts: Any) -> None:
     options = _build_request_options(
         **{key: value for key, value in opts.items() if key in _REQUEST_FIELDS}
     )
     _run_load_test(
-        url=url,
+        urls=urls,
         options=options,
         engine_factory=lambda **kw: StrobEngine.load_test(
             concurrency=opts["concurrency"], duration=opts["duration"], **kw
         ),
+        max_parallel=opts["max_parallel"],
         **export_option_kwargs(opts),
     )
 
 
-@app.command()
+@app.command(context_settings={"allow_interspersed_args": True})
 @with_command_options(*STRESS_OPTION_SPECS)
-def stress(url: UrlArg, **opts: Any) -> None:
+def stress(urls: UrlsArg, **opts: Any) -> None:
     options = _build_request_options(
         **{key: value for key, value in opts.items() if key in _REQUEST_FIELDS}
     )
     _run_load_test(
-        url=url,
+        urls=urls,
         options=options,
         engine_factory=lambda **kw: StrobEngine.stress_test(
             start_concurrency=opts["start"],
@@ -238,18 +338,19 @@ def stress(url: UrlArg, **opts: Any) -> None:
             hold_duration=opts["hold"],
             **kw,
         ),
+        max_parallel=opts["max_parallel"],
         **export_option_kwargs(opts),
     )
 
 
-@app.command()
+@app.command(context_settings={"allow_interspersed_args": True})
 @with_command_options(*SPIKE_OPTION_SPECS)
-def spike(url: UrlArg, **opts: Any) -> None:
+def spike(urls: UrlsArg, **opts: Any) -> None:
     options = _build_request_options(
         **{key: value for key, value in opts.items() if key in _REQUEST_FIELDS}
     )
     _run_load_test(
-        url=url,
+        urls=urls,
         options=options,
         engine_factory=lambda **kw: StrobEngine.spike_test(
             baseline=opts["baseline"],
@@ -259,6 +360,7 @@ def spike(url: UrlArg, **opts: Any) -> None:
             post_spike_duration=opts["post_spike"],
             **kw,
         ),
+        max_parallel=opts["max_parallel"],
         **export_option_kwargs(opts),
     )
 

@@ -8,11 +8,14 @@ CLI import remains light.
 
 from __future__ import annotations
 
+import json
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from typing import Any
 
 from strobengine._strobengine import TestConfig, TestSummary
 from strobengine.reporter import print_summary
+from strobengine.runner import RunManyResult
 
 
 @dataclass
@@ -33,6 +36,77 @@ def _report_saved(filepath: str | None, exports: ExportOptions) -> None:
     """Print report path to stderr unless in JSON mode or saving is disabled."""
     if filepath and not exports.json_output and not exports.no_save:
         print(f"Report saved to {filepath}", file=sys.stderr)
+
+
+def _many_payload(result: RunManyResult) -> dict[str, Any]:
+    """Build the JSON envelope for a multi-target run."""
+    return {
+        "runs": [
+            {
+                "url": run.url,
+                "summary": (run.summary.to_dict() if run.summary is not None else None),
+                "error": str(run.error) if run.error is not None else None,
+            }
+            for run in result.runs
+        ],
+        "aggregate": asdict(result.aggregate),
+    }
+
+
+def _print_many_summary(result: RunManyResult) -> None:
+    """Print a compact per-target table plus aggregate metrics."""
+    print()
+    print("Multi-Target Load Test Results")
+    print()
+    print(
+        f"{'Target':<40} {'Requests':>10} {'Errors':>8} "
+        f"{'Req/s':>10} {'Avg ms':>9} {'P95 ms':>9}"
+    )
+
+    for run in result.runs:
+        summary = run.summary
+        if summary is None:
+            print(f"{run.url:<40} failed: {run.error}")
+            continue
+        rps = (
+            summary.total_requests / summary.duration_secs
+            if summary.duration_secs > 0
+            else 0.0
+        )
+        print(
+            f"{summary.url:<40} {summary.total_requests:>10,} "
+            f"{summary.total_errors:>8,} {rps:>10.1f} "
+            f"{summary.average_latency_ms:>9.2f} {summary.p95_latency_ms:>9.2f}"
+        )
+
+    aggregate = result.aggregate
+    print()
+    print("Aggregate:")
+    print(
+        f"  Requests: {aggregate.total_requests:,}  "
+        f"Errors: {aggregate.total_errors:,}  "
+        f"Req/s: {aggregate.requests_per_second:.1f}"
+    )
+    print(
+        f"  Avg latency: {aggregate.average_latency_ms:.2f} ms  "
+        f"Worst-run P95: {aggregate.worst_p95_latency_ms:.2f} ms  "
+        f"Worst-run P99: {aggregate.worst_p99_latency_ms:.2f} ms"
+    )
+    print(f"  Total configured workers: {aggregate.total_workers}")
+    print()
+
+
+def _output_many_results(
+    result: RunManyResult,
+    exports: ExportOptions,
+) -> None:
+    """Emit multi-target results and per-engine report locations."""
+    if exports.json_output:
+        print(json.dumps(_many_payload(result), indent=2))
+    else:
+        _print_many_summary(result)
+        for run in result.runs:
+            _report_saved(run.saved_report_path, exports)
 
 
 def _output_results(
