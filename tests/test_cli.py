@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from strobengine import AbortedError
 from strobengine.cli import app, main
+from strobengine.runner import run_many as _run_many
 
 from .factories import make_summary
 
@@ -323,6 +324,252 @@ class TestCLIBackwardCompat:
         assert exc_info.value.code == 0
 
 
+class TestMultiTargetCLI:
+    def _urls(self, local_server: str) -> list[str]:
+        return [f"{local_server}/one", f"{local_server}/two"]
+
+    def test_load_multiple_urls_json(self, local_server: str) -> None:
+        urls = self._urls(local_server)
+        result = runner.invoke(
+            app,
+            [
+                "load",
+                *urls,
+                "-c",
+                "1",
+                "-d",
+                "1",
+                "--json",
+                "--no-progress",
+                "--no-save",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert set(data) == {"runs", "aggregate"}
+        assert [run["url"] for run in data["runs"]] == urls
+        assert all(run["error"] is None for run in data["runs"])
+        assert data["aggregate"]["total_requests"] == sum(
+            run["summary"]["total_requests"] for run in data["runs"]
+        )
+        assert data["aggregate"]["requests_per_second"] > 0
+        assert "p95_latency_ms" not in data["aggregate"]
+        assert "worst_p95_latency_ms" in data["aggregate"]
+
+    def test_load_multiple_urls_text(self, local_server: str) -> None:
+        urls = self._urls(local_server)
+        result = runner.invoke(
+            app,
+            [
+                "load",
+                *urls,
+                "-c",
+                "1",
+                "-d",
+                "1",
+                "--no-progress",
+                "--no-save",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "Multi-Target Load Test Results" in result.output
+        assert "Aggregate:" in result.output
+        assert urls[0] in result.output
+        assert urls[1] in result.output
+
+    def test_stress_and_spike_accept_multiple_urls(self, local_server: str) -> None:
+        urls = self._urls(local_server)
+
+        stress = runner.invoke(
+            app,
+            [
+                "stress",
+                *urls,
+                "--from",
+                "1",
+                "--to",
+                "2",
+                "--ramp",
+                "1",
+                "--hold",
+                "1",
+                "--json",
+                "--no-progress",
+                "--no-save",
+            ],
+        )
+        assert stress.exit_code == 0, stress.output
+        assert len(json.loads(stress.output)["runs"]) == 2
+
+        spike = runner.invoke(
+            app,
+            [
+                "spike",
+                *urls,
+                "--baseline",
+                "1",
+                "--peak",
+                "2",
+                "--pre-spike",
+                "0",
+                "--spike-duration",
+                "1",
+                "--post-spike",
+                "0",
+                "--json",
+                "--no-progress",
+                "--no-save",
+            ],
+        )
+        assert spike.exit_code == 0, spike.output
+        assert len(json.loads(spike.output)["runs"]) == 2
+
+    def test_raw_multiple_urls_default_to_load(self, local_server: str) -> None:
+        urls = self._urls(local_server)
+        with pytest.raises(SystemExit) as exc_info:
+            main(
+                [
+                    *urls,
+                    "-c",
+                    "1",
+                    "-d",
+                    "1",
+                    "--json",
+                    "--no-progress",
+                    "--no-save",
+                ]
+            )
+        assert exc_info.value.code == 0
+
+    def test_short_options_interspersed_between_urls(self, local_server: str) -> None:
+        urls = self._urls(local_server)
+        result = runner.invoke(
+            app,
+            [
+                "load",
+                urls[0],
+                "-c",
+                "1",
+                urls[1],
+                "-d",
+                "1",
+                "--json",
+                "--no-progress",
+                "--no-save",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert len(json.loads(result.output)["runs"]) == 2
+
+    def test_max_parallel_is_exposed_and_forwarded(self, local_server: str) -> None:
+        urls = self._urls(local_server)
+        help_result = runner.invoke(app, ["load", "--help"])
+        assert help_result.exit_code == 0
+        assert "--max-parallel" in help_result.output
+
+        with mock.patch("strobengine.cli.run_many", wraps=_run_many) as run_many_mock:
+            result = runner.invoke(
+                app,
+                [
+                    "load",
+                    *urls,
+                    "-c",
+                    "1",
+                    "-d",
+                    "1",
+                    "--max-parallel",
+                    "1",
+                    "--json",
+                    "--no-progress",
+                    "--no-save",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert run_many_mock.call_args.kwargs["max_concurrency"] == 1
+
+    @pytest.mark.parametrize(
+        ("flag", "value"),
+        [
+            ("--html", "report.html"),
+            ("--markdown", "report.md"),
+            ("--junit", "report.xml"),
+            ("--csv", "report.csv"),
+        ],
+    )
+    def test_multi_target_advanced_exports_are_rejected(
+        self, local_server: str, flag: str, value: str
+    ) -> None:
+        urls = self._urls(local_server)
+        result = runner.invoke(
+            app,
+            ["load", *urls, flag, value, "-c", "1", "-d", "1", "--no-progress"],
+        )
+        assert result.exit_code != 0
+        assert "single target URL" in result.output
+
+    def test_compare_to_is_rejected_for_multiple_targets(
+        self, local_server: str
+    ) -> None:
+        urls = self._urls(local_server)
+        result = runner.invoke(
+            app,
+            [
+                "load",
+                *urls,
+                "--compare-to",
+                "baseline.json",
+                "-c",
+                "1",
+                "-d",
+                "1",
+                "--no-progress",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "single target URL" in result.output
+
+    def test_mixed_protocol_families_are_rejected(self, local_server: str) -> None:
+        result = runner.invoke(
+            app,
+            [
+                "load",
+                f"{local_server}/one",
+                "grpc://127.0.0.1:1",
+                "-c",
+                "1",
+                "-d",
+                "1",
+                "--no-progress",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "same protocol family" in result.output
+
+    def test_single_url_json_remains_a_summary(self, local_server: str) -> None:
+        result = runner.invoke(
+            app,
+            [
+                "load",
+                local_server,
+                "-c",
+                "1",
+                "-d",
+                "1",
+                "--json",
+                "--no-progress",
+                "--no-save",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert "total_requests" in data
+        assert "runs" not in data
+
+
 class TestCLIVersion:
     def test_version_long_flag(self) -> None:
         result = runner.invoke(app, ["--version"])
@@ -629,7 +876,7 @@ class TestRequestFieldAllowlist:
             params = inspect.signature(cmd).parameters
             for name, default in common:
                 assert params[name].default == default
-            expected = {"url", *profile, *(name for name, _ in common)}
+            expected = {"urls", *profile, *(name for name, _ in common)}
             assert set(params) == expected
 
     def test_commands_expose_export_flags(self):
