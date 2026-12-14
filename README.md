@@ -27,6 +27,9 @@ print_summary(summary)
 
 ```bash
 strobengine load http://localhost:8080/api/health -c 50 -d 30
+
+# Multiple targets in parallel
+strobengine load http://a:8080/health http://b:8080/health -c 50 -d 30 --max-parallel 2
 ```
 
 > See [Quick Start Guide](https://github.com/strobeops/strobengine/blob/main/docs/quickstart.md) for Python API and CLI examples.

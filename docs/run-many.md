@@ -49,6 +49,21 @@ async def main() -> None:
 `run_many` cannot be called from a running event loop; use
 `await run_many_async(...)` there.
 
+## CLI
+
+The `load`, `stress`, and `spike` subcommands accept multiple positional URLs:
+
+```bash
+strobengine load http://a:8080/health http://b:8080/health -c 10 -d 30
+```
+
+All target URLs share the command's request options and profile. Total VUs are
+per-target and therefore additive. `--max-parallel` caps how many target engines
+run simultaneously; the CLI uses `run_many` internally. Multi-target output
+prints a per-target table and aggregate metrics, and each target still writes
+its own report. Advanced exporters and `--compare-to` remain single-target only.
+See the [CLI Reference](cli.md#multiple-target-urls) for syntax and output details.
+
 ## Result objects
 
 `RunManyResult.runs` contains one `EngineRun` per engine, in input order:

@@ -18,6 +18,29 @@ exits with code 130. A second SIGINT aborts immediately (`AbortedError`).
 This applies to local worker/profile runs; distributed STOP/ABORT semantics are
 described in [Distributed Load Testing](distributed.md).
 
+## Multiple Target URLs
+
+All subcommands accept multiple positional URLs. The same request options and
+profile settings apply to every target:
+
+```bash
+strobengine load http://a:8080/health http://b:8080/health -c 10 -d 30
+strobengine stress http://a:8080 http://b:8080 --from 10 --to 200 --ramp 60 --hold 30
+strobengine http://a:8080 http://b:8080 -c 10 -d 30   # implicit load
+```
+
+All targets must use the same protocol family (HTTP/HTTPS, WebSocket, gRPC,
+STOMP, database, or HTTP/3). `-c`, `--from`, `--to`, and other concurrency
+settings are per target, so total configured VUs are the sum across all URLs.
+Use `--max-parallel` to limit how many target engines run at once.
+
+Multi-target runs print a compact per-target table and an aggregate summary.
+`--json` emits an envelope with `runs` and `aggregate`; single-target `--json`
+keeps the existing `TestSummary` schema. Each target still persists its own
+JSON report unless `--no-save` is set. `--html`, `--markdown`, `--junit`, `--csv`,
+and `--compare-to` remain single-target only. See
+[Concurrent Multi-Target Runs](run-many.md) for aggregate limitations.
+
 ## Subcommands
 
 | Subcommand | Description |
@@ -42,6 +65,7 @@ described in [Distributed Load Testing](distributed.md).
 | `--header` | none | Custom header key:value (repeatable) |
 | `--chaos` | off | Enable fault injection (~10%% of requests) |
 | `--no-progress` | off | Suppress live progress bar |
+| `--max-parallel` | all | Maximum target URLs to run simultaneously |
 | `-v`, `-vv`, `-vvv` | warn | Increase verbosity (INFO, DEBUG, TRACE) |
 | `-q`, `--quiet` | off | Suppress all output |
 | `--log-file <path>` | none | Write logs to file |
@@ -100,6 +124,7 @@ described in [Distributed Load Testing](distributed.md).
 | `--header` | none | Custom header key:value (repeatable) |
 | `--chaos` | off | Enable fault injection (~10%% of requests) |
 | `--no-progress` | off | Suppress live progress bar |
+| `--max-parallel` | all | Maximum target URLs to run simultaneously |
 | `-v`, `-vv`, `-vvv` | warn | Increase verbosity (INFO, DEBUG, TRACE) |
 | `-q`, `--quiet` | off | Suppress all output |
 | `--log-file <path>` | none | Write logs to file |
@@ -159,6 +184,7 @@ described in [Distributed Load Testing](distributed.md).
 | `--header` | none | Custom header key:value (repeatable) |
 | `--chaos` | off | Enable fault injection (~10%% of requests) |
 | `--no-progress` | off | Suppress live progress bar |
+| `--max-parallel` | all | Maximum target URLs to run simultaneously |
 | `-v`, `-vv`, `-vvv` | warn | Increase verbosity (INFO, DEBUG, TRACE) |
 | `-q`, `--quiet` | off | Suppress all output |
 | `--log-file <path>` | none | Write logs to file |

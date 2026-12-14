@@ -117,6 +117,10 @@ aggregate limitations, failure policies, and cancellation behavior.
 # Constant load test (default subcommand)
 strobengine http://localhost:8080/api/health -c 50 -d 30
 
+# Concurrent multi-target load test
+strobengine load http://localhost:8080/health http://localhost:8081/health \
+  -c 50 -d 30 --max-parallel 2
+
 # Ramp/stress test
 strobengine stress http://localhost:8080/api/health --from 10 --to 500 --ramp 60 --hold 30
 
