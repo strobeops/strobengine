@@ -42,6 +42,15 @@ and can return HTTP request overrides. Use it for per-VU accounts or payloads;
 prefer `rng_for` or precomputed tables when throughput matters. See
 [Per-Iteration Context and HTTP Overrides](iteration-context.md).
 
+## Pytest and xdist
+
+The auto-loaded `strobengine.pytest_plugin` provides `strobengine_worker` and
+`strobengine_runner` fixtures for worker-aware seeds, isolated report
+directories, and controller result summaries. See
+[Pytest and pytest-xdist Integration](pytest-xdist.md). The repository's
+xdist integration tests spawn local worker processes only; they do not target
+real URLs.
+
 ## Test Structure
 
 | Directory | Scope | Description |
@@ -53,6 +62,7 @@ prefer `rng_for` or precomputed tables when throughput matters. See
 | `tests/test_pyi_fidelity.py` | Unit | `.pyi` stub vs Rust bindings: field mutability, `TestConfig` init signature |
 | `tests/test_iteration_context.py` | Integration | Per-VU identity, HTTP overrides, callback failures, local echo server |
 | `tests/test_run_many.py` | Integration | Concurrent engine orchestration, aggregate metrics, fail-fast and cancellation |
+| `tests/test_pytest_plugin.py` | Integration | Worker-aware fixtures, report dirs, seed helpers, controller summary under `pytest-xdist` |
 | `tests/test_report_boundaries.py` | Unit | Report boundary contracts: no `getattr` defaults, Protocol/TypedDict key parity |
 | `tests/e2e/` | E2E | Full stack: Rust engine -> aiohttp mock server -> `TestSummary` assertions |
 

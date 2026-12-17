@@ -34,7 +34,8 @@
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| pytest | >= 9.2.0 | Test runner |
+| pytest | >= 9.2.0 | Test runner and plugin host |
 | pytest-asyncio | >= 1.5.0 | Async test support |
+| pytest-xdist | >= 3.9.0 | Parallel test-process orchestration and integration tests |
 | aiohttp | >= 3.14.5 | Mock server for E2E tests |
 | ruff | >= 0.17.5 | Linting and formatting |
