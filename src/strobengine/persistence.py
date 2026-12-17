@@ -59,12 +59,20 @@ def save_report(
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
 
-    # Update latest.json pointer atomically
+    # Update latest.json pointer atomically. A unique temp file per writer
+    # prevents concurrent processes from racing on a shared temp path.
     latest_path = dirpath / "latest.json"
-    latest_tmp = dirpath / ".tmp_latest.json"
     latest_payload = {"latest_report": filename}
-    with open(latest_tmp, "w") as f:
-        json.dump(latest_payload, f, indent=2)
-    os.replace(latest_tmp, latest_path)
+    latest_fd, latest_tmp_path = tempfile.mkstemp(
+        dir=str(dirpath), prefix=".tmp_latest.", suffix=".json"
+    )
+    try:
+        with os.fdopen(latest_fd, "w") as f:
+            json.dump(latest_payload, f, indent=2)
+        os.replace(latest_tmp_path, latest_path)
+    finally:
+        if os.path.exists(latest_tmp_path):
+            with contextlib.suppress(OSError):
+                os.unlink(latest_tmp_path)
 
     return str(filepath)

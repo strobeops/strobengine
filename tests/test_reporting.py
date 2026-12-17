@@ -1,5 +1,7 @@
 """Unit tests for reporting modules (Markdown summary, export generators)."""
 
+import json
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -968,6 +970,34 @@ class TestSaveReportAtomicity:
         assert not any(p.suffix == ".tmp" for p in out_dir.iterdir()), (
             "stray temp file left behind"
         )
+
+    def test_concurrent_saves_use_unique_latest_temp_files(self, tmp_path):
+        out_dir = tmp_path / "reports"
+        barrier = threading.Barrier(4)
+        errors: list[BaseException] = []
+
+        def save(index: int) -> None:
+            summary = _make_summary(
+                url=f"http://127.0.0.1/{index}",
+                timestamp=f"2026-01-01T00:00:0{index}Z",
+            )
+            barrier.wait()
+            try:
+                save_report(summary, _make_config(), output_dir=str(out_dir))
+            except BaseException as exc:  # pragma: no cover - assertion reports it
+                errors.append(exc)
+
+        threads = [threading.Thread(target=save, args=(index,)) for index in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert errors == []
+        latest = json.loads((out_dir / "latest.json").read_text())
+        assert latest["latest_report"].endswith(".json")
+        assert not list(out_dir.glob(".tmp_latest.*"))
+        assert not list(out_dir.glob(".tmp*"))
 
 
 def test_is_grpc_mapped():

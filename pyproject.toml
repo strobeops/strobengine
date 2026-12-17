@@ -26,6 +26,9 @@ Changelog = "https://github.com/strobeops/strobengine/blob/main/CHANGELOG.md"
 [project.scripts]
 strobengine = "strobengine.cli:main"
 
+[project.entry-points.pytest11]
+strobengine = "strobengine.pytest_plugin"
+
 [tool.maturin]
 features = ["pyo3/extension-module"]
 module-name = "strobengine._strobengine"
@@ -47,6 +50,7 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "aiohttp>=3.14.5",
     "pyright>=1.1.414",
+    "pytest-xdist>=3.9.0",
 ]
 
 [tool.pytest.ini_options]
