@@ -4,7 +4,12 @@ import sys
 
 import pytest
 
-from strobengine.rng import _MASK64, _derive_seed
+from strobengine.rng import (
+    _MASK64,
+    _derive_seed,
+    _derive_test_seed,
+    _derive_worker_seed,
+)
 
 
 def test_known_vectors():
@@ -13,6 +18,21 @@ def test_known_vectors():
     assert _derive_seed(0, 1, 0) == 11622201985095632708
     assert _derive_seed(42, 7, 13) == 5263063952022198637
     assert _derive_seed(_MASK64, _MASK64, _MASK64) == 6023548976005198156
+
+
+def test_worker_seed_known_vectors_and_domain_separation():
+    assert _derive_worker_seed(0, 0) == 5488535037828631789
+    assert _derive_worker_seed(0, 1) == 13210973001066433273
+    assert _derive_worker_seed(42, 7) == 8147470404195763392
+    assert _derive_worker_seed(42, 0) != _derive_seed(42, 0, 0)
+
+
+def test_test_seed_known_vectors_and_stability():
+    nodeid = "tests/test_a.py::test_one"
+    assert _derive_test_seed(0, nodeid) == 6006163119510860862
+    assert _derive_test_seed(42, nodeid) == 5919947997684638382
+    assert _derive_test_seed(42, "tests/test_a.py::test_two") == 14054206374855945592
+    assert _derive_test_seed(42, nodeid) == _derive_test_seed(42, nodeid)
 
 
 def test_derivation_is_deterministic():
@@ -51,6 +71,15 @@ def test_rng_stream_is_stable_across_processes():
     assert outputs[0] == (
         "17802986416972374973 8903682632858472175 10154987994014175804"
     )
+
+
+def test_worker_and_test_seed_inputs_are_validated():
+    with pytest.raises(ValueError, match="test_seed"):
+        _derive_worker_seed(-1, 0)
+    with pytest.raises(ValueError, match="worker_index"):
+        _derive_worker_seed(0, -1)
+    with pytest.raises(ValueError, match="test_seed"):
+        _derive_test_seed(1 << 64, "tests/test_a.py::test_one")
 
 
 def test_output_is_u64():

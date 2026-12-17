@@ -14,6 +14,7 @@ CPython does not guarantee every higher-level ``random.Random`` method across
 interpreter versions.
 """
 
+import hashlib
 import operator
 
 _MASK64 = (1 << 64) - 1
@@ -21,6 +22,8 @@ _GAMMA = 0x9E3779B97F4A7C15
 _MUL1 = 0xBF58476D1CE4E5B9
 _MUL2 = 0x94D049BB133111EB
 _DOMAIN = 0x5354524F42
+_WORKER_DOMAIN = 0x5354524F4257
+_TEST_DOMAIN = 0x5354524F4254
 
 
 def _splitmix64(value: int) -> int:
@@ -52,3 +55,26 @@ def _derive_seed(test_seed: int, vu_id: int, iteration: int) -> int:
     mixed = _splitmix64(test_seed ^ _DOMAIN)
     mixed = _splitmix64(mixed ^ _splitmix64(vu_id))
     return _splitmix64(mixed ^ _splitmix64(iteration))
+
+
+def _derive_worker_seed(test_seed: int, worker_index: int) -> int:
+    """Return a stable 64-bit seed for a pytest-xdist worker slot."""
+    test_seed = _as_u64("test_seed", test_seed)
+    worker_index = _as_u64("worker_index", worker_index)
+    mixed = _splitmix64(test_seed ^ _WORKER_DOMAIN)
+    return _splitmix64(mixed ^ _splitmix64(worker_index))
+
+
+def _derive_test_seed(test_seed: int, nodeid: str) -> int:
+    """Return a stable 64-bit seed for a pytest test node id.
+
+    Hashing ``nodeid`` with BLAKE2b keeps the derivation independent of
+    Python's hash randomization and of which pytest-xdist worker runs the test.
+    """
+    test_seed = _as_u64("test_seed", test_seed)
+    digest = hashlib.blake2b(
+        nodeid.encode("utf-8"), digest_size=8, person=b"strobeng"
+    ).digest()
+    node_hash = int.from_bytes(digest, "little")
+    mixed = _splitmix64(test_seed ^ _TEST_DOMAIN)
+    return _splitmix64(mixed ^ _splitmix64(node_hash))
