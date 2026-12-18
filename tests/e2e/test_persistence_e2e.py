@@ -27,7 +27,7 @@ class TestPersistenceE2E:
         assert len(report_files) >= 1
 
         # Validate JSON schema & contents
-        payload = json.loads(report_files[0].read_text())
+        payload = json.loads(report_files[0].read_text(encoding="utf-8"))
         assert "metadata" in payload
         assert "summary" in payload
         assert "latency_percentiles" in payload
@@ -37,7 +37,7 @@ class TestPersistenceE2E:
         # Check latest.json pointer
         latest_file = reports_dir / "latest.json"
         assert latest_file.exists()
-        latest_payload = json.loads(latest_file.read_text())
+        latest_payload = json.loads(latest_file.read_text(encoding="utf-8"))
         assert latest_payload["latest_report"] == report_files[0].name
 
     async def test_custom_output_dir(self, mock_server: str, tmp_path, monkeypatch):

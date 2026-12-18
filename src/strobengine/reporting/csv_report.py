@@ -56,5 +56,5 @@ def save_csv_report(summary: TestSummary, config: TestConfig, filepath: str) -> 
     artifact = build_artifact_dict(summary, config)
     csv_content = generate_csv_report(artifact)
     Path(filepath).parent.mkdir(parents=True, exist_ok=True)
-    Path(filepath).write_text(csv_content)
+    Path(filepath).write_text(csv_content, encoding="utf-8")
     return filepath

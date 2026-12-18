@@ -18,7 +18,8 @@ def _seed_db(path) -> str:
     )
     conn.commit()
     conn.close()
-    return f"sqlite://{path}?mode=rwc"
+    posix_path = path.resolve().as_posix().lstrip("/")
+    return f"sqlite:///{posix_path}?mode=rwc"
 
 
 def _options(**overrides) -> RequestOptions:

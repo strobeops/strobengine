@@ -100,5 +100,5 @@ def save_markdown_report(
     artifact = build_artifact_dict(summary, config)
     md = generate_markdown_summary(artifact)
     Path(filepath).parent.mkdir(parents=True, exist_ok=True)
-    Path(filepath).write_text(md)
+    Path(filepath).write_text(md, encoding="utf-8")
     return filepath

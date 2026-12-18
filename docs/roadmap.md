@@ -54,7 +54,7 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 
 - [x] E2E integration tests against mock HTTP targets (error scenarios, timeouts, high concurrency). `[v0.3.0]`
 - [ ] Benchmarking and performance regression tests in CI pipeline. `[P2]`
-- [ ] Automated cross-platform CLI verification (Linux, macOS, Windows). `[P2]`
+- [x] Automated cross-platform CLI verification (Linux, macOS, Windows). `[P2]`
 
 ---
 
