@@ -8,11 +8,12 @@ using identical hardware, concurrency settings, and target web servers.
 
 ## CI Benchmark Baseline Workflow
 
-The Criterion microbenchmarks in `benches/` have a separate scheduled workflow:
-`.github/workflows/bench.yml`.
+The Criterion microbenchmarks in `benches/` have a separate manual workflow:
+`.github/workflows/bench.yml`. The scheduled trigger is currently commented out;
+run it explicitly from GitHub Actions.
 
-- **Schedule:** weekly on the default branch.
 - **Manual:** `Actions -> Benchmark Regression -> Run workflow`.
+- **Schedule:** currently disabled (commented out in the workflow).
 - **Runner:** `ubuntu-24.04` only; GitHub-hosted runner noise is why the initial
   workflow is report-only rather than a required PR check.
 
@@ -24,7 +25,7 @@ the versioned prefix `criterion-baseline-v1-linux-x64-`.
 
 - First run with no cached baseline seeds `main` and marks the report as
   baseline-seeded.
-- Normal scheduled runs compare against the cached baseline with
+- Normal manual runs compare against the cached baseline with
   `--baseline-lenient main` and do not replace it.
 - To intentionally replace the baseline, dispatch the workflow from `main`
   with `update_baseline=true`.
