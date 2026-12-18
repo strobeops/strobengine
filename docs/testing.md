@@ -64,6 +64,7 @@ real URLs.
 | `tests/test_run_many.py` | Integration | Concurrent engine orchestration, aggregate metrics, fail-fast and cancellation |
 | `tests/test_pytest_plugin.py` | Integration | Worker-aware fixtures, report dirs, seed helpers, controller summary under `pytest-xdist` |
 | `tests/test_report_boundaries.py` | Unit | Report boundary contracts: no `getattr` defaults, Protocol/TypedDict key parity |
+| `tests/test_bench_report.py` | Unit | Criterion benchmark report parsing, thresholds, non-blocking vs gated exits |
 | `tests/e2e/test_cli_cross_platform.py` | E2E | Installed executable smoke tests: help/version, safe report filenames, multi-URL, UTF-8 exports |
 | `tests/e2e/` | E2E | Full stack: Rust engine -> aiohttp mock server -> `TestSummary` assertions |
 

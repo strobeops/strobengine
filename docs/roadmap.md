@@ -53,7 +53,7 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 *Target Focus: Quality Assurance & Reliability*
 
 - [x] E2E integration tests against mock HTTP targets (error scenarios, timeouts, high concurrency). `[v0.3.0]`
-- [ ] Benchmarking and performance regression tests in CI pipeline. `[P2]`
+- [x] Benchmarking and performance regression tests in CI pipeline. `[P2]`
 - [x] Automated cross-platform CLI verification (Linux, macOS, Windows). `[P2]`
 
 ---
