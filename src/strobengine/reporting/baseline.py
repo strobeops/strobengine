@@ -48,15 +48,21 @@ def load_baseline_artifact(
                     file=sys.stderr,
                 )
                 return None
-            return cast(ReportArtifactDict, json.loads(baseline_file.read_text()))
+            return cast(
+                ReportArtifactDict,
+                json.loads(baseline_file.read_text(encoding="utf-8")),
+            )
 
         # Try latest.json pointer
         latest_path = report_dir / "latest.json"
         if latest_path.exists():
-            pointer = json.loads(latest_path.read_text())
+            pointer = json.loads(latest_path.read_text(encoding="utf-8"))
             report_path = report_dir / pointer["latest_report"]
             if report_path.exists():
-                return cast(ReportArtifactDict, json.loads(report_path.read_text()))
+                return cast(
+                    ReportArtifactDict,
+                    json.loads(report_path.read_text(encoding="utf-8")),
+                )
 
         return None
     except (json.JSONDecodeError, KeyError, OSError) as e:

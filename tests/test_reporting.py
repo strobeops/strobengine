@@ -2,6 +2,7 @@
 
 import json
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -17,7 +18,7 @@ from strobengine.reporting.html_report import (
     render_html_report,
     save_html_report,
 )
-from strobengine.reporting.junit_report import generate_junit_report
+from strobengine.reporting.junit_report import generate_junit_report, save_junit_report
 from strobengine.reporting.markdown_report import (
     generate_markdown_summary,
     save_markdown_report,
@@ -422,15 +423,17 @@ class TestMarkdownReportFile:
         result = save_markdown_report(_make_summary(), _make_config(), filepath)
         assert result == filepath
         assert (tmp_path / "report.md").exists()
-        content = (tmp_path / "report.md").read_text()
+        content = (tmp_path / "report.md").read_text(encoding="utf-8")
         assert "PASS" in content
 
     def test_save_markdown_report_expands_user(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         result = save_markdown_report(
             _make_summary(), _make_config(), "~/test_report.md"
         )
-        assert result.startswith(str(tmp_path))
+        assert Path(result).parent == tmp_path.resolve()
+        assert Path(result).name == "test_report.md"
 
 
 class TestJUnitReport:
@@ -514,7 +517,7 @@ class TestCSVReport:
         result = save_csv_report(_make_summary(), _make_config(), filepath)
         assert result == filepath
         assert (tmp_path / "report.csv").exists()
-        content = (tmp_path / "report.csv").read_text()
+        content = (tmp_path / "report.csv").read_text(encoding="utf-8")
         assert "metric,value" in content
 
 
@@ -836,7 +839,7 @@ class TestHTMLReport:
         result = save_html_report(_make_summary(), _make_config(), filepath)
         assert result == filepath
         assert (tmp_path / "report.html").exists()
-        content = (tmp_path / "report.html").read_text()
+        content = (tmp_path / "report.html").read_text(encoding="utf-8")
         assert "<html" in content
 
     def test_render_html_escapes_hostile_target_url(self):
@@ -956,8 +959,6 @@ class TestSaveReportAtomicity:
         assert list(out_dir.iterdir()) == []
 
     def test_success_leaves_no_temp(self, tmp_path):
-        from pathlib import Path
-
         out_dir = tmp_path / "reports"
         with patch(
             "strobengine.persistence.build_artifact_dict", return_value={"metadata": {}}
@@ -994,10 +995,41 @@ class TestSaveReportAtomicity:
             thread.join(timeout=10)
 
         assert errors == []
-        latest = json.loads((out_dir / "latest.json").read_text())
+        latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
         assert latest["latest_report"].endswith(".json")
         assert not list(out_dir.glob(".tmp_latest.*"))
         assert not list(out_dir.glob(".tmp*"))
+
+    def test_report_filename_is_cross_platform_safe(self, tmp_path):
+        out_dir = tmp_path / "reports"
+        result = save_report(
+            _make_summary(timestamp="2026-12-18T12:34:56.789012+00:00"),
+            _make_config(),
+            output_dir=str(out_dir),
+        )
+        assert result is not None
+        filename = Path(result).name
+        assert not any(char in filename for char in '<>:"/\\|?*')
+        latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+        assert latest["latest_report"] == filename
+
+    def test_reports_are_written_as_utf8(self, tmp_path):
+        url = "http://localhost/café"
+        summary = _make_summary(url=url)
+        config = _make_config(url=url)
+
+        html_path = tmp_path / "report.html"
+        md_path = tmp_path / "report.md"
+        junit_path = tmp_path / "report.xml"
+        csv_path = tmp_path / "report.csv"
+        save_html_report(summary, config, str(html_path))
+        save_markdown_report(summary, config, str(md_path))
+        save_junit_report(summary, config, str(junit_path))
+        save_csv_report(summary, config, str(csv_path))
+
+        for path in (html_path, md_path, junit_path, csv_path):
+            text = path.read_bytes().decode("utf-8")
+            assert "café" in text
 
 
 def test_is_grpc_mapped():

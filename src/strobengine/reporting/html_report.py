@@ -141,5 +141,5 @@ def save_html_report(
     """Render and write HTML report to disk. Returns filepath."""
     html = render_html_report(summary, config, comparison=comparison)
     Path(filepath).parent.mkdir(parents=True, exist_ok=True)
-    Path(filepath).write_text(html)
+    Path(filepath).write_text(html, encoding="utf-8")
     return filepath

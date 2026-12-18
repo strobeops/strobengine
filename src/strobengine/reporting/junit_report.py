@@ -143,5 +143,5 @@ def save_junit_report(summary: TestSummary, config: TestConfig, filepath: str) -
     artifact = build_artifact_dict(summary, config)
     xml = generate_junit_report(artifact)
     Path(filepath).parent.mkdir(parents=True, exist_ok=True)
-    Path(filepath).write_text(xml)
+    Path(filepath).write_text(xml, encoding="utf-8")
     return filepath
