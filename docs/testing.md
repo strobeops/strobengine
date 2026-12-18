@@ -64,6 +64,7 @@ real URLs.
 | `tests/test_run_many.py` | Integration | Concurrent engine orchestration, aggregate metrics, fail-fast and cancellation |
 | `tests/test_pytest_plugin.py` | Integration | Worker-aware fixtures, report dirs, seed helpers, controller summary under `pytest-xdist` |
 | `tests/test_report_boundaries.py` | Unit | Report boundary contracts: no `getattr` defaults, Protocol/TypedDict key parity |
+| `tests/e2e/test_cli_cross_platform.py` | E2E | Installed executable smoke tests: help/version, safe report filenames, multi-URL, UTF-8 exports |
 | `tests/e2e/` | E2E | Full stack: Rust engine -> aiohttp mock server -> `TestSummary` assertions |
 
 ## Running Tests
@@ -208,3 +209,38 @@ make fix
 | `ruff-format` | `uv run ruff format --check .` |
 | `pyright` | `uv run pyright` |
 | `pytest` | `uv run pytest -v --e2e` |
+
+## Cross-platform CLI Verification
+
+`.github/workflows/ci-cli.yml` verifies the installed `strobengine` executable
+on Linux, macOS, and Windows. It is label-gated on pull requests:
+
+1. Add the `run-cli-ci` label to a PR.
+2. The workflow runs on `ubuntu-24.04`, `macos-latest`, and `windows-latest`.
+3. Further pushes to the labeled PR re-run it.
+
+Run it manually at any time:
+
+```bash
+gh workflow run ci-cli.yml
+```
+
+The matrix builds the extension with `uv sync --locked`, runs:
+
+```bash
+uv run strobengine --version
+uv run strobengine --help
+uv run pytest -v tests/test_cli.py tests/test_reporting.py
+uv run pytest -v --e2e \
+  tests/e2e/test_cli_cross_platform.py \
+  tests/e2e/test_cli_interface.py \
+  tests/e2e/test_iteration_timeout.py \
+  tests/e2e/test_persistence_e2e.py \
+  tests/e2e/test_database_e2e.py::TestDatabaseCli \
+  tests/e2e/test_stomp_e2e.py::TestStompCli
+```
+
+The regular `ci.yml` workflow remains the Ubuntu Rust/Python verification gate;
+the CLI matrix is a separate, optional check focused on installed-entry-point,
+path, filename, encoding, and subprocess behavior across operating systems. All
+CLI matrix tests target local servers or local databases only.
