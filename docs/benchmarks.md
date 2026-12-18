@@ -6,6 +6,56 @@ using identical hardware, concurrency settings, and target web servers.
 
 ---
 
+## CI Benchmark Baseline Workflow
+
+The Criterion microbenchmarks in `benches/` have a separate manual workflow:
+`.github/workflows/bench.yml`. The scheduled trigger is currently commented out;
+run it explicitly from GitHub Actions.
+
+- **Manual:** `Actions -> Benchmark Regression -> Run workflow`.
+- **Schedule:** currently disabled (commented out in the workflow).
+- **Runner:** `ubuntu-24.04` only; GitHub-hosted runner noise is why the initial
+  workflow is report-only rather than a required PR check.
+
+The workflow builds the benches with `cargo bench --locked --benches --noplot`
+and stores a named Criterion baseline (`main`) in the GitHub Actions cache under
+the versioned prefix `criterion-baseline-v1-linux-x64-`.
+
+### Baseline lifecycle
+
+- First run with no cached baseline seeds `main` and marks the report as
+  baseline-seeded.
+- Normal manual runs compare against the cached baseline with
+  `--baseline-lenient main` and do not replace it.
+- To intentionally replace the baseline, dispatch the workflow from `main`
+  with `update_baseline=true`.
+- Bump the cache prefix version (`v1` -> `v2`) whenever benchmark code,
+  Criterion settings, the runner image, or comparison methodology changes.
+
+### Regression report
+
+`scripts/bench_report.py` reads Criterion's JSON result files rather than
+parsing terminal text:
+
+- `new/estimates.json` supplies current estimates.
+- `change/estimates.json` supplies relative mean change and 95% confidence
+  intervals.
+
+A benchmark is flagged as `regressed` when both confidence bounds exceed the
+configured threshold (initial default: 10%); `improved` uses the opposite bounds.
+New benchmarks without a baseline entry are reported as `new`. The report is
+written to the job summary and uploaded as an artifact with the raw Criterion
+output.
+
+The initial workflow is **non-blocking**: benchmark tooling or compile failures
+fail the job, but regression candidates still exit `0`. Once the baseline has
+enough history and the noise threshold is tuned, a label-gated PR workflow can
+use `--fail-on-regression` to turn this into a required gate. Use a dedicated
+self-hosted runner for stable absolute measurements; GitHub-hosted results are
+best treated as trend signals.
+
+---
+
 ## 1. Local Baseline Comparison (20 VUs / 10s Duration)
 
 Local comparison is strictly for baseline verification; its results should not

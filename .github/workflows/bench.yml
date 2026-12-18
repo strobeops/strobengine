@@ -1,0 +1,112 @@
+---
+name: Benchmark Regression
+
+on:
+  # schedule:
+  #   - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      update_baseline:
+        description: "Replace the cached benchmark baseline with this run"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: Criterion Benchmarks (report-only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.11"
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+
+      - name: Cache Rust artifacts
+        uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: Restore Criterion baseline
+        id: cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: target/criterion
+          key: criterion-baseline-v1-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            criterion-baseline-v1-linux-x64-
+
+      - name: Prepare benchmark workspace
+        id: baseline
+        shell: bash
+        run: |
+          if [ -n "$(find target/criterion -type d -name main -print -quit 2>/dev/null)" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -d target/criterion ]; then
+            find target/criterion -type d \( -name new -o -name change \) -prune -exec rm -rf {} +
+          fi
+
+      - name: Select benchmark baseline mode
+        id: mode
+        shell: bash
+        env:
+          BASELINE_PRESENT: ${{ steps.baseline.outputs.present }}
+          UPDATE_BASELINE: ${{ inputs.update_baseline }}
+        run: |
+          if [ "${BASELINE_PRESENT}" != "true" ]; then
+            echo "mode=seed" >> "$GITHUB_OUTPUT"
+            echo "criterion_args=--save-baseline main" >> "$GITHUB_OUTPUT"
+          elif [ "${UPDATE_BASELINE}" = "true" ]; then
+            echo "mode=update" >> "$GITHUB_OUTPUT"
+            echo "criterion_args=--save-baseline main" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=compare" >> "$GITHUB_OUTPUT"
+            echo "criterion_args=--baseline-lenient main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Criterion benchmarks
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo bench --locked --benches -- \
+            --noplot --color never ${{ steps.mode.outputs.criterion_args }} \
+            2>&1 | tee bench-output.txt
+
+      - name: Generate benchmark report
+        shell: bash
+        run: |
+          python scripts/bench_report.py \
+            --results-root target/criterion \
+            --threshold-percent 10 \
+            --baseline-mode "${{ steps.mode.outputs.mode }}" \
+            --baseline-key "criterion-baseline-v1-linux-x64" \
+            --markdown-output bench-report.md \
+            --json-output bench-report.json
+          cat bench-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: benchmark-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            bench-report.md
+            bench-report.json
+            bench-output.txt
+          if-no-files-found: warn
+          retention-days: 30
