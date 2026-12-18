@@ -169,7 +169,7 @@ class TestHtmlReport:
             ],
         )
         assert result.returncode == 0, f"Process failed with stderr:\n{result.stderr}"
-        html = report.read_text()
+        html = report.read_text(encoding="utf-8")
         # All three live inside the Jinja probe
         # `{% if system_metrics and system_metrics.samples %}`, so they prove the
         # Rust artifact path feeds the template the documented display shape.
@@ -230,7 +230,7 @@ class TestTimelineCli:
             ],
         )
         assert result.returncode == 0, f"Process failed with stderr:\n{result.stderr}"
-        html = report.read_text()
+        html = report.read_text(encoding="utf-8")
         assert "Throughput &amp; Latency Over Time" in html
         assert "timelineChart" in html
 
@@ -275,7 +275,7 @@ class TestSloCli:
             ],
         )
         assert result.returncode == 0, f"Process failed with stderr:\n{result.stderr}"
-        html = report.read_text()
+        html = report.read_text(encoding="utf-8")
         assert 'class="slo-banner slo-pass"' in html
         assert ">PASS<" in html
 
@@ -298,7 +298,7 @@ class TestSloCli:
             ],
         )
         assert result.returncode == 0, f"Process failed with stderr:\n{result.stderr}"
-        html = report.read_text()
+        html = report.read_text(encoding="utf-8")
         assert 'class="slo-banner slo-fail"' in html
         assert ">FAIL<" in html
 
