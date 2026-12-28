@@ -4,9 +4,14 @@
 //! every request it serves, so worker and master tests can drive real traffic
 //! without external dependencies.
 
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use rcgen::{
+    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -42,6 +47,83 @@ pub async fn spawn_http_target() -> (String, Arc<AtomicUsize>, CancellationToken
     });
 
     (format!("http://{addr}"), hits, cancel, handle)
+}
+
+static NEXT_TLS_FIXTURE: AtomicU64 = AtomicU64::new(0);
+
+/// Locally generated CA, server, and client certificates for TLS tests.
+pub(crate) struct TlsFixture {
+    pub dir: PathBuf,
+    pub ca_cert: PathBuf,
+    pub server_cert: PathBuf,
+    pub server_key: PathBuf,
+    pub client_cert: PathBuf,
+    pub client_key: PathBuf,
+}
+
+impl TlsFixture {
+    pub(crate) fn generate() -> Self {
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+        ];
+        let ca_key = KeyPair::generate().unwrap();
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ca_pem = ca_cert.pem();
+        let issuer = Issuer::new(ca_params, ca_key);
+
+        let (server_cert_pem, server_key_pem) = issue_leaf(
+            &issuer,
+            &["127.0.0.1", "localhost"],
+            ExtendedKeyUsagePurpose::ServerAuth,
+        );
+        let (client_cert_pem, client_key_pem) = issue_leaf(
+            &issuer,
+            &["worker.test"],
+            ExtendedKeyUsagePurpose::ClientAuth,
+        );
+
+        let id = NEXT_TLS_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("strobengine-tls-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, contents: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, contents).unwrap();
+            path
+        };
+
+        Self {
+            ca_cert: write("ca.pem", &ca_pem),
+            server_cert: write("server.pem", &server_cert_pem),
+            server_key: write("server-key.pem", &server_key_pem),
+            client_cert: write("client.pem", &client_cert_pem),
+            client_key: write("client-key.pem", &client_key_pem),
+            dir,
+        }
+    }
+}
+
+impl Drop for TlsFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn issue_leaf(
+    issuer: &Issuer<'_, KeyPair>,
+    sans: &[&str],
+    usage: ExtendedKeyUsagePurpose,
+) -> (String, String) {
+    let names: Vec<String> = sans.iter().map(|name| (*name).to_string()).collect();
+    let mut params = CertificateParams::new(names).unwrap();
+    params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+    params.extended_key_usages.push(usage);
+    let key = KeyPair::generate().unwrap();
+    let cert = params.signed_by(&key, issuer).unwrap();
+    (cert.pem(), key.serialize_pem())
 }
 
 /// Serve exactly one HTTP/1.1 request on `socket` and close.

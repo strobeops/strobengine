@@ -171,8 +171,14 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) -> MasterResult<()> {
     let incoming = TcpIncoming::bind(addr).map_err(MasterError::Io)?;
-    let service = MasterService::new(state);
-    Server::builder()
+    let service = MasterService::new(Arc::clone(&state));
+    let mut builder = Server::builder();
+    if let Some(tls) = state.tls_config() {
+        builder = builder
+            .tls_config(tls.clone())
+            .map_err(|e| MasterError::Config(format!("TLS configuration error: {e}")))?;
+    }
+    builder
         .add_service(MasterControllerServer::new(service.clone()))
         .add_service(TelemetryServiceServer::new(service))
         .serve_with_incoming_shutdown(incoming, async move { shutdown.cancelled().await })
@@ -185,7 +191,9 @@ mod tests {
     use super::*;
     use crate::distributed::master::config::MasterConfig;
     use crate::distributed::proto::master_controller_client::MasterControllerClient;
+    use crate::distributed::test_support::TlsFixture;
     use clap::Parser;
+    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
 
     fn free_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0")
@@ -237,6 +245,84 @@ mod tests {
             .into_inner();
         assert_eq!(response.status, RegistrationStatus::Accepted as i32);
         assert!(response.cluster_config.is_some());
+        assert_eq!(state.registry().lock().await.len(), 1);
+
+        shutdown.cancel();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn registration_round_trips_over_tls_and_rejects_plaintext() {
+        let fixture = TlsFixture::generate();
+        let port = free_port();
+        let mut config =
+            MasterConfig::try_parse_from(["m", "--bind", "127.0.0.1", "--port", &port.to_string()])
+                .unwrap();
+        config.tls = true;
+        config.tls_cert = Some(fixture.server_cert.clone());
+        config.tls_key = Some(fixture.server_key.clone());
+        let addr = config.listen_addr().unwrap();
+        let state = MasterState::new(config).unwrap();
+
+        let shutdown = CancellationToken::new();
+        let server = {
+            let state = Arc::clone(&state);
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move { serve(state, addr, shutdown).await })
+        };
+
+        let tls = ClientTlsConfig::new().ca_certificate(Certificate::from_pem(
+            std::fs::read(&fixture.ca_cert).unwrap(),
+        ));
+        let endpoint = Endpoint::from_shared(format!("https://{addr}"))
+            .unwrap()
+            .tls_config(tls)
+            .unwrap();
+        let mut client = None;
+        for _ in 0..100 {
+            match endpoint.clone().connect().await {
+                Ok(c) => {
+                    client = Some(MasterControllerClient::new(c));
+                    break;
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
+        let mut client = client.expect("connect to TLS master");
+        let response = client
+            .register_worker(RegisterWorkerRequest {
+                worker_id: "w-tls".into(),
+                hostname: "h".into(),
+                max_concurrency_vus: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(response.status, RegistrationStatus::Accepted as i32);
+        let cluster = response.cluster_config.unwrap();
+        assert!(cluster.tls_required);
+        assert!(cluster.master_endpoint.starts_with("https://"));
+
+        let plaintext = format!("http://{addr}");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            match MasterControllerClient::connect(plaintext).await {
+                Ok(mut client) => client
+                    .register_worker(RegisterWorkerRequest {
+                        worker_id: "plain".into(),
+                        hostname: "h".into(),
+                        max_concurrency_vus: 10,
+                        ..Default::default()
+                    })
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| ()),
+                Err(_) => Err(()),
+            }
+        })
+        .await
+        .expect("plaintext attempt finishes");
+        assert!(result.is_err(), "plaintext client must be rejected");
         assert_eq!(state.registry().lock().await.len(), 1);
 
         shutdown.cancel();

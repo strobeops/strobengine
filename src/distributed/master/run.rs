@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{Mutex, Notify};
+use tonic::transport::ServerTlsConfig;
 
 use crate::distributed::proto::{
     ClusterConfiguration, CommandRequest, CommandResponse, CommandType, MetricBatch, RampShape,
@@ -146,18 +147,40 @@ pub struct MasterState {
     run_notify: Arc<Notify>,
     broadcaster: LiveBroadcaster,
     master_endpoint: String,
+    tls: Option<ServerTlsConfig>,
 }
 
 impl MasterState {
     /// Build the shared state from validated configuration.
     pub fn new(config: MasterConfig) -> MasterResult<Arc<Self>> {
         config.validate()?;
+        let tls = if config.tls {
+            let cert = config
+                .tls_cert
+                .as_deref()
+                .ok_or_else(|| MasterError::Config("--tls requires --tls-cert".into()))?;
+            let key = config
+                .tls_key
+                .as_deref()
+                .ok_or_else(|| MasterError::Config("--tls requires --tls-key".into()))?;
+            Some(
+                crate::distributed::tls::server_tls_config(
+                    cert,
+                    key,
+                    config.tls_client_ca.as_deref(),
+                )
+                .map_err(|e| MasterError::Config(format!("TLS configuration error: {e}")))?,
+            )
+        } else {
+            None
+        };
         let listen = config.listen_addr()?;
+        let scheme = if config.tls { "https" } else { "http" };
         let registry = Arc::new(Mutex::new(Registry::new()));
         let notify = Arc::new(Notify::new());
         let barrier = BarrierCoordinator::new(Arc::clone(&registry), Arc::clone(&notify));
         Ok(Arc::new(Self {
-            master_endpoint: format!("http://{listen}"),
+            master_endpoint: format!("{scheme}://{listen}"),
             config,
             registry,
             notify,
@@ -165,7 +188,13 @@ impl MasterState {
             run: Arc::new(Mutex::new(None)),
             run_notify: Arc::new(Notify::new()),
             broadcaster: LiveBroadcaster::default(),
+            tls,
         }))
+    }
+
+    /// Validated server TLS configuration, if native TLS is enabled.
+    pub(crate) fn tls_config(&self) -> Option<&ServerTlsConfig> {
+        self.tls.as_ref()
     }
 
     /// The configuration handed to registering workers.
@@ -434,6 +463,7 @@ mod tests {
         CommandRequest, LatencySummary, RampUpSchedule, RegisterWorkerRequest, SpikeSchedule,
         WorkerState,
     };
+    use crate::distributed::test_support::TlsFixture;
 
     fn proto_secs(seconds: i64) -> Option<prost_types::Duration> {
         Some(prost_types::Duration { seconds, nanos: 0 })
@@ -519,6 +549,79 @@ mod tests {
         let mut both = ramp;
         both.spike = spike.spike;
         assert!(effective_run_duration(&both).is_err());
+    }
+
+    #[test]
+    fn tls_configuration_is_validated_at_startup() {
+        let fixture = TlsFixture::generate();
+        let cert = fixture.server_cert.to_string_lossy().into_owned();
+        let key = fixture.server_key.to_string_lossy().into_owned();
+        let missing = fixture
+            .dir
+            .join("missing.pem")
+            .to_string_lossy()
+            .into_owned();
+
+        let missing_config = MasterConfig::try_parse_from([
+            "m",
+            "--tls",
+            "--tls-cert",
+            &cert,
+            "--tls-key",
+            &missing,
+        ])
+        .unwrap();
+        assert!(matches!(
+            MasterHandle::new(missing_config),
+            Err(MasterError::Config(_))
+        ));
+
+        let bad_cert_path = fixture.dir.join("bad-cert.pem");
+        let bad_key_path = fixture.dir.join("bad-key.pem");
+        let bad_ca_path = fixture.dir.join("bad-ca.pem");
+        std::fs::write(&bad_cert_path, "not a certificate").unwrap();
+        std::fs::write(&bad_key_path, "not a key").unwrap();
+        std::fs::write(&bad_ca_path, "not a certificate").unwrap();
+        let bad_cert = bad_cert_path.to_string_lossy().into_owned();
+        let bad_key = bad_key_path.to_string_lossy().into_owned();
+        let bad_ca = bad_ca_path.to_string_lossy().into_owned();
+        let invalid_config = MasterConfig::try_parse_from([
+            "m",
+            "--tls",
+            "--tls-cert",
+            &bad_cert,
+            "--tls-key",
+            &bad_key,
+        ])
+        .unwrap();
+        assert!(matches!(
+            MasterHandle::new(invalid_config),
+            Err(MasterError::Config(_))
+        ));
+
+        let invalid_ca_config = MasterConfig::try_parse_from([
+            "m",
+            "--tls",
+            "--tls-cert",
+            &cert,
+            "--tls-key",
+            &key,
+            "--tls-client-ca",
+            &bad_ca,
+        ])
+        .unwrap();
+        assert!(matches!(
+            MasterHandle::new(invalid_ca_config),
+            Err(MasterError::Config(_))
+        ));
+
+        let valid =
+            MasterConfig::try_parse_from(["m", "--tls", "--tls-cert", &cert, "--tls-key", &key])
+                .unwrap();
+        let handle = MasterHandle::new(valid).unwrap();
+        let cluster = handle.state().cluster_configuration();
+        assert!(cluster.tls_required);
+        assert!(cluster.master_endpoint.starts_with("https://"));
     }
 
     #[tokio::test]
