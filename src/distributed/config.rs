@@ -2,6 +2,7 @@
 //! variables (`STROBENGINE_*`).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use clap::Parser;
 use sysinfo::System;
@@ -85,6 +86,31 @@ pub struct WorkerConfig {
     /// Whether the worker must connect to the master over TLS.
     #[arg(long, env = "STROBENGINE_TLS", default_value_t = false)]
     pub tls: bool,
+
+    /// Path to a PEM CA certificate used to verify the master's TLS
+    /// certificate. When omitted, built-in webpki roots are used.
+    #[arg(
+        long = "tls-ca-cert",
+        env = "STROBENGINE_TLS_CA_CERT",
+        value_name = "PATH"
+    )]
+    pub tls_ca_cert: Option<PathBuf>,
+
+    /// Override the domain name used for TLS SNI and certificate verification.
+    #[arg(
+        long = "tls-domain",
+        env = "STROBENGINE_TLS_DOMAIN",
+        value_name = "NAME"
+    )]
+    pub tls_domain: Option<String>,
+
+    /// Path to a PEM client certificate for mutual TLS.
+    #[arg(long = "tls-cert", env = "STROBENGINE_TLS_CERT", value_name = "PATH")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// Path to the PEM client private key for mutual TLS.
+    #[arg(long = "tls-key", env = "STROBENGINE_TLS_KEY", value_name = "PATH")]
+    pub tls_key: Option<PathBuf>,
 }
 
 impl WorkerConfig {
@@ -103,6 +129,23 @@ impl WorkerConfig {
             map.insert(key.to_string(), value.to_string());
         }
         Ok(map)
+    }
+
+    fn endpoint_scheme(&self) -> Option<&str> {
+        self.master_endpoint
+            .trim()
+            .split_once("://")
+            .map(|(scheme, _)| scheme)
+    }
+
+    /// Whether the worker will use TLS for the master connection.
+    ///
+    /// TLS is enabled by `--tls` or an explicit `https://` master endpoint.
+    pub fn tls_enabled(&self) -> bool {
+        self.tls
+            || self
+                .endpoint_scheme()
+                .is_some_and(|s| s.eq_ignore_ascii_case("https"))
     }
 
     /// Normalised endpoint URI (`host:port` is prefixed with a scheme).
@@ -193,6 +236,35 @@ impl WorkerConfig {
                 "metric window must be greater than zero".into(),
             ));
         }
+        if self.tls
+            && let Some(scheme) = self.endpoint_scheme()
+            && !scheme.eq_ignore_ascii_case("https")
+        {
+            return Err(WorkerError::Config(format!(
+                "--tls requires an https:// master endpoint (got {scheme}://)"
+            )));
+        }
+        let has_tls_options = self.tls_ca_cert.is_some()
+            || self.tls_domain.is_some()
+            || self.tls_cert.is_some()
+            || self.tls_key.is_some();
+        if has_tls_options && !self.tls_enabled() {
+            return Err(WorkerError::Config(
+                "TLS options require --tls or an https:// master endpoint".into(),
+            ));
+        }
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            return Err(WorkerError::Config(
+                "--tls-cert and --tls-key must be provided together".into(),
+            ));
+        }
+        if self
+            .tls_domain
+            .as_deref()
+            .is_some_and(|domain| domain.trim().is_empty())
+        {
+            return Err(WorkerError::Config("TLS domain must not be empty".into()));
+        }
         self.labels_map()?;
         Ok(())
     }
@@ -254,6 +326,69 @@ mod tests {
             WorkerConfig::try_parse_from(["w", "--master-endpoint", "h:1", "--max-vus", "7"])
                 .unwrap();
         assert_eq!(explicit.resolved_max_vus(), 7);
+    }
+
+    #[test]
+    fn validates_tls_endpoint_rules() {
+        let bare_tls =
+            WorkerConfig::try_parse_from(["w", "--master-endpoint", "h:1", "--tls"]).unwrap();
+        assert!(bare_tls.tls_enabled());
+        assert_eq!(bare_tls.endpoint_uri(), "https://h:1");
+        assert!(bare_tls.validate().is_ok());
+
+        let https = WorkerConfig::try_parse_from([
+            "w",
+            "--master-endpoint",
+            "https://h:1",
+            "--tls-ca-cert",
+            "ca.pem",
+            "--tls-domain",
+            "master.test",
+            "--tls-cert",
+            "client.pem",
+            "--tls-key",
+            "client-key.pem",
+        ])
+        .unwrap();
+        assert!(https.tls_enabled());
+        assert!(https.validate().is_ok());
+
+        let conflict =
+            WorkerConfig::try_parse_from(["w", "--master-endpoint", "http://h:1", "--tls"])
+                .unwrap();
+        assert!(conflict.validate().is_err());
+
+        let options_without_tls = WorkerConfig::try_parse_from([
+            "w",
+            "--master-endpoint",
+            "h:1",
+            "--tls-ca-cert",
+            "ca.pem",
+        ])
+        .unwrap();
+        assert!(options_without_tls.validate().is_err());
+
+        let unpaired = WorkerConfig::try_parse_from([
+            "w",
+            "--master-endpoint",
+            "h:1",
+            "--tls",
+            "--tls-cert",
+            "client.pem",
+        ])
+        .unwrap();
+        assert!(unpaired.validate().is_err());
+
+        let empty_domain = WorkerConfig::try_parse_from([
+            "w",
+            "--master-endpoint",
+            "h:1",
+            "--tls",
+            "--tls-domain",
+            "  ",
+        ])
+        .unwrap();
+        assert!(empty_domain.validate().is_err());
     }
 
     #[test]

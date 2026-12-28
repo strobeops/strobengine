@@ -32,6 +32,7 @@ use super::proto::{
 };
 use super::state::{WorkerState, WorkerStateMachine};
 use super::telemetry::{WindowedCollector, upload_metrics};
+use super::tls;
 
 /// Bounded channel capacity for per-iteration metrics feeding the collector.
 const METRIC_CHANNEL_CAPACITY: usize = 8192;
@@ -46,6 +47,24 @@ fn now_timestamp() -> prost_types::Timestamp {
         seconds: now.as_secs() as i64,
         nanos: now.subsec_nanos() as i32,
     }
+}
+
+fn build_endpoint(config: &WorkerConfig) -> WorkerResult<Endpoint> {
+    let mut endpoint = Endpoint::from_shared(config.endpoint_uri())
+        .map_err(|e| WorkerError::Config(format!("invalid master endpoint: {e}")))?;
+    if config.tls_enabled() {
+        let tls_config = tls::client_tls_config(
+            config.tls_ca_cert.as_deref(),
+            config.tls_cert.as_deref(),
+            config.tls_key.as_deref(),
+            config.tls_domain.as_deref(),
+        )
+        .map_err(|e| WorkerError::Config(format!("TLS configuration error: {e}")))?;
+        endpoint = endpoint
+            .tls_config(tls_config)
+            .map_err(|e| WorkerError::Config(format!("invalid TLS configuration: {e}")))?;
+    }
+    Ok(endpoint)
 }
 
 // Recovering from poisoning is deliberate: these locks guard small control
@@ -144,6 +163,7 @@ struct RunParams {
 /// The worker daemon.
 pub struct Worker {
     config: WorkerConfig,
+    endpoint: Endpoint,
     params: RunParams,
     hostname: String,
     ip_address: String,
@@ -155,6 +175,7 @@ impl Worker {
     /// Create a worker from validated configuration.
     pub fn new(config: WorkerConfig) -> WorkerResult<Self> {
         config.validate()?;
+        let endpoint = build_endpoint(&config)?;
         let labels = config.labels_map()?;
         let hostname = config.resolved_hostname();
         let ip_address = config.resolved_ip_address();
@@ -167,6 +188,7 @@ impl Worker {
         };
         Ok(Self {
             config,
+            endpoint,
             params,
             hostname,
             ip_address,
@@ -221,6 +243,7 @@ impl Worker {
         tracing::info!(
             cluster_id = %cluster.cluster_id,
             heartbeat_interval_ms = heartbeat_interval.as_millis(),
+            tls = self.config.tls_enabled(),
             "registered with master"
         );
 
@@ -261,9 +284,7 @@ impl Worker {
     }
 
     async fn connect(&self) -> WorkerResult<Channel> {
-        let endpoint = Endpoint::from_shared(self.config.endpoint_uri())
-            .map_err(|e| WorkerError::Config(format!("invalid master endpoint: {e}")))?;
-        let channel = endpoint.connect().await?;
+        let channel = self.endpoint.connect().await?;
         Ok(channel)
     }
 
@@ -550,7 +571,211 @@ async fn run_orchestrator(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use clap::Parser;
+
     use super::*;
+    use crate::distributed::master::{MasterConfig, MasterHandle};
+    use crate::distributed::proto::master_controller_client::MasterControllerClient;
+    use crate::distributed::test_support::TlsFixture;
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    async fn wait_for_listener(addr: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match tokio::net::TcpStream::connect(addr).await {
+                Ok(_) => return,
+                Err(_) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(e) => panic!("listener {addr} did not start: {e}"),
+            }
+        }
+    }
+
+    async fn spawn_tls_master(
+        fixture: &TlsFixture,
+        client_ca: Option<&Path>,
+    ) -> (String, CancellationToken, JoinHandle<()>) {
+        let port = free_port();
+        let port_arg = port.to_string();
+        let mut config = MasterConfig::try_parse_from([
+            "strobengine-master",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port_arg,
+        ])
+        .unwrap();
+        config.tls = true;
+        config.tls_cert = Some(fixture.server_cert.clone());
+        config.tls_key = Some(fixture.server_key.clone());
+        config.tls_client_ca = client_ca.map(Path::to_path_buf);
+        let handle = MasterHandle::new(config).unwrap();
+        let shutdown = CancellationToken::new();
+        let server_shutdown = shutdown.clone();
+        let server = tokio::spawn(async move {
+            let _ = handle.serve(server_shutdown).await;
+        });
+        let addr = format!("127.0.0.1:{port}");
+        wait_for_listener(&addr).await;
+        (format!("https://{addr}"), shutdown, server)
+    }
+
+    fn tls_worker_config(endpoint: &str, fixture: &TlsFixture) -> WorkerConfig {
+        let mut config = WorkerConfig::try_parse_from([
+            "strobengine-worker",
+            "--master-endpoint",
+            endpoint,
+            "--worker-id",
+            "tls-worker",
+            "--heartbeat-interval-ms",
+            "50",
+            "--metric-window-ms",
+            "100",
+        ])
+        .unwrap();
+        config.tls = true;
+        config.tls_ca_cert = Some(fixture.ca_cert.clone());
+        config
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tls_client_verifies_master_certificate() {
+        let fixture = TlsFixture::generate();
+        let other = TlsFixture::generate();
+        let (endpoint, shutdown, server) = spawn_tls_master(&fixture, None).await;
+
+        let worker = Worker::new(tls_worker_config(&endpoint, &fixture)).unwrap();
+        assert!(worker.connect().await.is_ok());
+
+        let mut domain = tls_worker_config(&endpoint, &fixture);
+        domain.tls_domain = Some("localhost".into());
+        assert!(Worker::new(domain).unwrap().connect().await.is_ok());
+
+        let mut wrong_domain = tls_worker_config(&endpoint, &fixture);
+        wrong_domain.tls_domain = Some("wrong.example".into());
+        assert!(Worker::new(wrong_domain).unwrap().connect().await.is_err());
+
+        let mut wrong_ca = tls_worker_config(&endpoint, &fixture);
+        wrong_ca.tls_ca_cert = Some(other.ca_cert.clone());
+        assert!(Worker::new(wrong_ca).unwrap().connect().await.is_err());
+
+        let plaintext_endpoint = endpoint.replacen("https://", "http://", 1);
+        let plain_config = WorkerConfig::try_parse_from([
+            "strobengine-worker",
+            "--master-endpoint",
+            &plaintext_endpoint,
+            "--worker-id",
+            "plain-worker",
+            "--heartbeat-interval-ms",
+            "50",
+            "--metric-window-ms",
+            "100",
+        ])
+        .unwrap();
+        let plain = Worker::new(plain_config).unwrap();
+        let rejected = match plain.connect().await {
+            Ok(channel) => {
+                let mut client = MasterControllerClient::new(channel);
+                tokio::time::timeout(Duration::from_secs(2), plain.register(&mut client))
+                    .await
+                    .expect("plaintext registration finishes")
+                    .is_err()
+            }
+            Err(_) => true,
+        };
+        assert!(
+            rejected,
+            "plaintext worker must not register with TLS master"
+        );
+
+        shutdown.cancel();
+        let _ = server.await;
+    }
+
+    async fn connect_and_register(worker: Worker) -> WorkerResult<()> {
+        let channel = worker.connect().await?;
+        let mut client = MasterControllerClient::new(channel);
+        worker.register(&mut client).await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tls_client_supports_mutual_tls() {
+        let fixture = TlsFixture::generate();
+        let other = TlsFixture::generate();
+        let (endpoint, shutdown, server) = spawn_tls_master(&fixture, Some(&fixture.ca_cert)).await;
+
+        let mut with_identity = tls_worker_config(&endpoint, &fixture);
+        with_identity.tls_cert = Some(fixture.client_cert.clone());
+        with_identity.tls_key = Some(fixture.client_key.clone());
+        assert!(
+            connect_and_register(Worker::new(with_identity).unwrap())
+                .await
+                .is_ok()
+        );
+
+        assert!(
+            connect_and_register(Worker::new(tls_worker_config(&endpoint, &fixture)).unwrap())
+                .await
+                .is_err()
+        );
+
+        let mut untrusted_identity = tls_worker_config(&endpoint, &fixture);
+        untrusted_identity.tls_cert = Some(other.client_cert.clone());
+        untrusted_identity.tls_key = Some(other.client_key.clone());
+        assert!(
+            connect_and_register(Worker::new(untrusted_identity).unwrap())
+                .await
+                .is_err()
+        );
+
+        shutdown.cancel();
+        let _ = server.await;
+    }
+
+    #[test]
+    fn rejects_invalid_tls_material_at_startup() {
+        let fixture = TlsFixture::generate();
+        let endpoint = "https://127.0.0.1:1";
+
+        let mut missing_ca = tls_worker_config(endpoint, &fixture);
+        missing_ca.tls_ca_cert = Some(fixture.dir.join("missing-ca.pem"));
+        assert!(matches!(
+            Worker::new(missing_ca),
+            Err(WorkerError::Config(_))
+        ));
+
+        let bad_ca_path = fixture.dir.join("bad-ca.pem");
+        let bad_cert_path = fixture.dir.join("bad-cert.pem");
+        let bad_key_path = fixture.dir.join("bad-key.pem");
+        std::fs::write(&bad_ca_path, "not a certificate").unwrap();
+        std::fs::write(&bad_cert_path, "not a certificate").unwrap();
+        std::fs::write(&bad_key_path, "not a key").unwrap();
+
+        let mut bad_ca = tls_worker_config(endpoint, &fixture);
+        bad_ca.tls_ca_cert = Some(bad_ca_path);
+        assert!(matches!(Worker::new(bad_ca), Err(WorkerError::Config(_))));
+
+        let mut bad_identity = tls_worker_config(endpoint, &fixture);
+        bad_identity.tls_cert = Some(bad_cert_path);
+        bad_identity.tls_key = Some(bad_key_path);
+        assert!(matches!(
+            Worker::new(bad_identity),
+            Err(WorkerError::Config(_))
+        ));
+
+        assert!(Worker::new(tls_worker_config(endpoint, &fixture)).is_ok());
+    }
 
     #[tokio::test]
     async fn shared_rejects_concurrent_runs() {

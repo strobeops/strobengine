@@ -300,6 +300,10 @@ fn worker_config(endpoint: &str, id: &str, max_vus: u32) -> WorkerConfig {
         metric_window_ms: 100,
         request_timeout_ms: 1_000,
         tls: false,
+        tls_ca_cert: None,
+        tls_domain: None,
+        tls_cert: None,
+        tls_key: None,
     }
 }
 
