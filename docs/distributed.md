@@ -139,11 +139,64 @@ Notes:
   precedence** over a worker's own heartbeat interval.
 - `--worker-timeout-ms 0` (the default) evicts a worker after three missed
   heartbeats; set an explicit value if your network is slow.
-- `--tls` requires workers to connect over TLS; provide an `https://` master
-  endpoint to the workers. (In this release the flag is advisory — the scheme
-  of `--master-endpoint` determines the transport.)
 - Open the master port (default `50051`) to all worker nodes; workers dial out,
   so they need no inbound ports.
+
+### TLS
+
+Native TLS encrypts the gRPC control plane between master and workers. It is
+off by default.
+
+The master requires a PEM certificate (leaf plus any intermediates) and private
+key when `--tls` is set. Plaintext clients are rejected:
+
+```bash
+strobengine-master \
+  --bind 0.0.0.0 --port 50051 \
+  --tls --tls-cert /etc/strobengine/master.crt \
+  --tls-key /etc/strobengine/master.key
+```
+
+Workers verify the master certificate against the endpoint host by default, or
+against a custom CA when `--tls-ca-cert` is supplied:
+
+```bash
+strobengine-worker \
+  --master-endpoint https://master.internal:50051 \
+  --tls --tls-ca-cert /etc/strobengine/ca.crt
+```
+
+- `--tls` (or an explicit `https://` endpoint) enables TLS on the worker.
+  Combining `--tls` with an `http://` endpoint is rejected.
+- Without `--tls-ca-cert`, workers trust the built-in webpki public roots.
+  Supplying `--tls-ca-cert` replaces those roots with the given CA.
+- Certificates are verified against the URL host. Use `--tls-domain NAME` to
+  override SNI/certificate verification when connecting by IP or through an
+  alias. Server certificates must contain a matching DNS or IP SAN.
+- The private key should be readable only by the daemon user (for example mode
+  `0600`). Certificates and keys are loaded at startup; restart both sides after
+  rotating them.
+
+#### Mutual TLS
+
+One-way TLS encrypts traffic and authenticates the master, but does not
+authenticate individual workers. To require worker client certificates, pass
+`--tls-client-ca` to the master and give each worker its own client identity:
+
+```bash
+strobengine-master \
+  --tls --tls-cert master.crt --tls-key master.key \
+  --tls-client-ca worker-ca.crt
+
+strobengine-worker \
+  --master-endpoint https://master.internal:50051 \
+  --tls --tls-ca-cert ca.crt \
+  --tls-cert worker.crt --tls-key worker.key
+```
+
+`--tls-cert` and `--tls-key` must be supplied together. When client
+authentication is enabled, connections without a certificate signed by the
+configured client CA are rejected during the TLS handshake.
 
 ## Run lifecycle
 
@@ -182,7 +235,10 @@ Notes:
 | `--histogram-bucket-count` | `STROBENGINE_HISTOGRAM_BUCKET_COUNT` | `10` | Latency histogram buckets (must match workers) |
 | `--window-secs` | `STROBENGINE_WINDOW_SECS` | `5` | Live sliding-window length |
 | `--no-live` | `STROBENGINE_NO_LIVE` | off | Disable the live terminal dashboard |
-| `--tls` | `STROBENGINE_TLS` | off | Require TLS on the worker channel |
+| `--tls` | `STROBENGINE_TLS` | off | Enable native TLS on the worker-facing gRPC server |
+| `--tls-cert` | `STROBENGINE_TLS_CERT` | none | PEM server certificate (leaf plus optional chain) |
+| `--tls-key` | `STROBENGINE_TLS_KEY` | none | PEM server private key |
+| `--tls-client-ca` | `STROBENGINE_TLS_CLIENT_CA` | none | Client CA certificate for required mutual TLS |
 | `--run-url` | `STROBENGINE_RUN_URL` | none | Target URL for the optional single run |
 | `--run-profile` | `STROBENGINE_RUN_PROFILE` | `constant` | Profile: `constant`, `ramp`, or `spike` |
 | `--run-vus` | `STROBENGINE_RUN_VUS` | `0` | VUs per worker for a constant run |
@@ -212,6 +268,10 @@ Notes:
 | `--metric-window-ms` | `STROBENGINE_METRIC_WINDOW_MS` | `1000` | Telemetry aggregation window |
 | `--request-timeout-ms` | `STROBENGINE_REQUEST_TIMEOUT_MS` | `10000` | Per-request timeout |
 | `--tls` | `STROBENGINE_TLS` | off | Connect to the master over TLS |
+| `--tls-ca-cert` | `STROBENGINE_TLS_CA_CERT` | none | Custom CA certificate for verifying the master |
+| `--tls-domain` | `STROBENGINE_TLS_DOMAIN` | none | Override TLS SNI and certificate verification domain |
+| `--tls-cert` | `STROBENGINE_TLS_CERT` | none | Client certificate for mutual TLS |
+| `--tls-key` | `STROBENGINE_TLS_KEY` | none | Client private key for mutual TLS |
 
 ## Live dashboard & Rust subscriber hook
 

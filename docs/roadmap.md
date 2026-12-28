@@ -211,6 +211,9 @@ This document outlines the planned trajectory and upcoming feature epics for **s
 - [x] **Profile-aware worker scheduling** `[P1]`
   - [x] Apply ramp/spike concurrency schedules from `TestConfiguration` across
     allocated workers instead of running a fixed VU count per worker.
+- [x] **Distributed TLS enforcement** `[P1]`
+  - [x] Native TLS on the master gRPC server with verified TLS and optional
+    mutual TLS worker connections, failing closed on invalid configuration.
 
 ---
 
