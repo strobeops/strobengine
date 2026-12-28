@@ -208,8 +208,8 @@ This document outlines the planned trajectory and upcoming feature epics for **s
     single-machine thread/socket limits.
   - [x] **Aggregated Telemetry Sync**: Real-time metric synchronization, health
     checks, and unified final reporting from distributed worker nodes.
-- [ ] **Profile-aware worker scheduling** `[P1]`
-  - [ ] Apply ramp/spike concurrency schedules from `TestConfiguration` across
+- [x] **Profile-aware worker scheduling** `[P1]`
+  - [x] Apply ramp/spike concurrency schedules from `TestConfiguration` across
     allocated workers instead of running a fixed VU count per worker.
 
 ---
