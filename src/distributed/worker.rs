@@ -73,7 +73,7 @@ struct RunControl {
 /// State shared between the heartbeat loop, command loop and run tasks.
 struct Shared {
     state: Mutex<WorkerStateMachine>,
-    active_vus: AtomicU32,
+    active_vus: Arc<AtomicU32>,
     run: Mutex<Option<RunControl>>,
 }
 
@@ -81,7 +81,7 @@ impl Shared {
     fn new() -> Self {
         Self {
             state: Mutex::new(WorkerStateMachine::new()),
-            active_vus: AtomicU32::new(0),
+            active_vus: Arc::new(AtomicU32::new(0)),
             run: Mutex::new(None),
         }
     }
@@ -459,7 +459,6 @@ fn start_run(
     } else {
         test_run_id
     };
-    let virtual_users = plan.virtual_users as u32;
 
     let run = RunControl {
         cancel: cancel.clone(),
@@ -479,7 +478,7 @@ fn start_run(
         );
     }
     shared.set_state(WorkerState::Running);
-    shared.active_vus.store(virtual_users, Ordering::Relaxed);
+    shared.active_vus.store(0, Ordering::Relaxed);
     (CommandStatus::Acknowledged, String::new())
 }
 
@@ -507,7 +506,12 @@ async fn run_orchestrator(
         }
     });
 
-    let vus = tokio::spawn(run_virtual_users(plan, cancel.clone(), metric_tx));
+    let vus = tokio::spawn(run_virtual_users(
+        plan,
+        cancel.clone(),
+        metric_tx,
+        Arc::clone(&shared.active_vus),
+    ));
 
     let mut collector = WindowedCollector::new(&params.worker_id, &test_run_id, params.window);
     collector.set_active_vus(shared.active_vus());
@@ -522,6 +526,7 @@ async fn run_orchestrator(
                 None => break,
             },
             _ = ticker.tick() => {
+                collector.set_active_vus(shared.active_vus());
                 if let Some(batch) = collector.take_batch()
                     && batch_tx.send(batch).await.is_err() {
                     break;
@@ -530,6 +535,7 @@ async fn run_orchestrator(
         }
     }
 
+    collector.set_active_vus(shared.active_vus());
     if let Some(batch) = collector.take_batch() {
         let _ = batch_tx.send(batch).await;
     }

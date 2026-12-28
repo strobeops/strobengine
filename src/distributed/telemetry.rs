@@ -279,6 +279,18 @@ mod tests {
     }
 
     #[test]
+    fn active_vus_can_change_between_batches() {
+        let mut collector = WindowedCollector::new("w1", "run1", Duration::from_secs(1));
+        collector.set_active_vus(1);
+        collector.record(&ok(1_000));
+        assert_eq!(collector.take_batch().unwrap().active_vus, 1);
+
+        collector.set_active_vus(3);
+        collector.record(&ok(1_000));
+        assert_eq!(collector.take_batch().unwrap().active_vus, 3);
+    }
+
+    #[test]
     fn classifies_4xx_and_transport_errors() {
         let mut collector = WindowedCollector::new("w1", "run1", Duration::from_secs(1));
         collector.record(&failed(404));
