@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, Notify};
 
 use crate::distributed::proto::{
-    ClusterConfiguration, CommandRequest, CommandResponse, CommandType, MetricBatch,
+    ClusterConfiguration, CommandRequest, CommandResponse, CommandType, MetricBatch, RampShape,
     TestConfiguration,
 };
 
@@ -43,6 +43,87 @@ fn now_unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn proto_duration(name: &str, duration: Option<&prost_types::Duration>) -> MasterResult<Duration> {
+    let Some(duration) = duration else {
+        return Ok(Duration::ZERO);
+    };
+    if duration.seconds < 0 || duration.nanos < 0 {
+        return Err(MasterError::Run(format!("{name} must be non-negative")));
+    }
+    Ok(Duration::new(
+        duration.seconds as u64,
+        duration.nanos as u32,
+    ))
+}
+
+fn configured_duration(config: &TestConfiguration) -> MasterResult<Option<Duration>> {
+    let Some(duration) = config.duration.as_ref() else {
+        return Ok(None);
+    };
+    if duration.seconds < 0 || duration.nanos < 0 {
+        return Err(MasterError::Run("run duration must be non-negative".into()));
+    }
+    if duration.seconds == 0 && duration.nanos == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Duration::new(
+        duration.seconds as u64,
+        duration.nanos as u32,
+    )))
+}
+
+/// Resolve the effective run duration, validating profile schedules before the
+/// master starts its completion deadline.
+fn effective_run_duration(config: &TestConfiguration) -> MasterResult<Duration> {
+    if config.ramp_up.is_some() && config.spike.is_some() {
+        return Err(MasterError::Run(
+            "test configuration cannot set both ramp_up and spike schedules".into(),
+        ));
+    }
+    let configured = configured_duration(config)?;
+    let schedule_duration = if let Some(ramp) = config.ramp_up.as_ref() {
+        let shape = RampShape::try_from(ramp.shape)
+            .map_err(|_| MasterError::Run("invalid ramp shape".into()))?;
+        if !matches!(shape, RampShape::Unspecified | RampShape::Linear) {
+            return Err(MasterError::Run(
+                "distributed ramp schedule supports only linear shape".into(),
+            ));
+        }
+        if ramp.start_vus == 0 || ramp.target_vus == 0 {
+            return Err(MasterError::Run(
+                "ramp start_vus and target_vus must be greater than zero".into(),
+            ));
+        }
+        let ramp_duration = proto_duration("ramp_duration", ramp.ramp_duration.as_ref())?;
+        let hold_duration = proto_duration("hold_duration", ramp.hold_duration.as_ref())?;
+        Some(ramp_duration + hold_duration)
+    } else if let Some(spike) = config.spike.as_ref() {
+        if spike.baseline_vus == 0 || spike.peak_vus == 0 {
+            return Err(MasterError::Run(
+                "spike baseline_vus and peak_vus must be greater than zero".into(),
+            ));
+        }
+        let pre = proto_duration("pre_spike_duration", spike.pre_spike_duration.as_ref())?;
+        let spike_duration = proto_duration("spike_duration", spike.spike_duration.as_ref())?;
+        let post = proto_duration("post_spike_duration", spike.post_spike_duration.as_ref())?;
+        Some(pre + spike_duration + post)
+    } else {
+        None
+    };
+
+    match (schedule_duration, configured) {
+        (Some(expected), Some(actual)) if expected != actual => Err(MasterError::Run(format!(
+            "test duration {actual:?} does not match profile duration {expected:?}"
+        ))),
+        (Some(expected), _) if expected.is_zero() => Err(MasterError::Run(
+            "profile schedule duration must be greater than zero".into(),
+        )),
+        (Some(expected), _) => Ok(expected),
+        (None, Some(configured)) => Ok(configured),
+        (None, None) => Ok(Duration::ZERO),
+    }
 }
 
 /// A run currently in progress.
@@ -225,6 +306,7 @@ impl MasterHandle {
             config.test_run_id.clone()
         };
         config.test_run_id = run_id.clone();
+        let duration = effective_run_duration(&config)?;
         let start_command_id = format!("cmd-{run_id}-start");
         {
             let bucket_count = self.state.config.histogram_bucket_count as usize;
@@ -276,11 +358,6 @@ impl MasterHandle {
 
         // 4. Wait until every allocated worker's telemetry stream closes, with a
         //    duration-derived deadline as a safety bound.
-        let duration = config
-            .duration
-            .as_ref()
-            .map(|d| Duration::new(d.seconds.max(0) as u64, d.nanos.max(0) as u32))
-            .unwrap_or_default();
         let deadline = Instant::now() + duration + COMPLETION_GRACE;
         loop {
             {
@@ -354,8 +431,13 @@ mod tests {
 
     use super::*;
     use crate::distributed::proto::{
-        CommandRequest, LatencySummary, RegisterWorkerRequest, WorkerState,
+        CommandRequest, LatencySummary, RampUpSchedule, RegisterWorkerRequest, SpikeSchedule,
+        WorkerState,
     };
+
+    fn proto_secs(seconds: i64) -> Option<prost_types::Duration> {
+        Some(prost_types::Duration { seconds, nanos: 0 })
+    }
 
     type CommandRx = tokio::sync::mpsc::UnboundedReceiver<Result<CommandRequest, tonic::Status>>;
 
@@ -387,6 +469,56 @@ mod tests {
             .unwrap();
         state.notify_change();
         rx
+    }
+
+    #[test]
+    fn effective_run_duration_validates_profiles() {
+        let ramp = TestConfiguration {
+            ramp_up: Some(RampUpSchedule {
+                start_vus: 1,
+                target_vus: 4,
+                shape: RampShape::Linear as i32,
+                ramp_duration: proto_secs(3),
+                hold_duration: proto_secs(2),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_run_duration(&ramp).unwrap(),
+            Duration::from_secs(5)
+        );
+
+        let spike = TestConfiguration {
+            spike: Some(SpikeSchedule {
+                baseline_vus: 1,
+                peak_vus: 5,
+                pre_spike_duration: proto_secs(2),
+                spike_duration: proto_secs(4),
+                post_spike_duration: proto_secs(1),
+            }),
+            duration: proto_secs(7),
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_run_duration(&spike).unwrap(),
+            Duration::from_secs(7)
+        );
+
+        let mut mismatch = spike.clone();
+        mismatch.duration = proto_secs(3);
+        assert!(effective_run_duration(&mismatch).is_err());
+
+        let mut unsupported = ramp.clone();
+        unsupported.ramp_up.as_mut().unwrap().shape = RampShape::Step as i32;
+        assert!(effective_run_duration(&unsupported).is_err());
+
+        let mut zero_vus = ramp.clone();
+        zero_vus.ramp_up.as_mut().unwrap().target_vus = 0;
+        assert!(effective_run_duration(&zero_vus).is_err());
+
+        let mut both = ramp;
+        both.spike = spike.spike;
+        assert!(effective_run_duration(&both).is_err());
     }
 
     #[tokio::test]

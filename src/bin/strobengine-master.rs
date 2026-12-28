@@ -15,9 +15,11 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 use _strobengine::distributed::master::{
-    GlobalReport, LiveSnapshot, MasterConfig, MasterHandle, ReportDestination,
+    GlobalReport, LiveSnapshot, MasterConfig, MasterHandle, ReportDestination, RunProfile,
 };
-use _strobengine::distributed::proto::{TargetEndpoint, TestConfiguration};
+use _strobengine::distributed::proto::{
+    RampShape, RampUpSchedule, SpikeSchedule, TargetEndpoint, TestConfiguration,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -53,20 +55,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn proto_secs(seconds: u64) -> Option<prost_types::Duration> {
+    Some(prost_types::Duration {
+        seconds: seconds as i64,
+        nanos: 0,
+    })
+}
+
 /// Build the single-run test configuration from the CLI flags.
 fn build_test_config(config: &MasterConfig) -> TestConfiguration {
-    TestConfiguration {
+    let mut test = TestConfiguration {
         targets: vec![TargetEndpoint {
             url: config.run_url.clone().unwrap_or_default(),
             ..Default::default()
         }],
-        duration: Some(prost_types::Duration {
-            seconds: config.run_duration_secs as i64,
-            nanos: 0,
-        }),
-        virtual_users: config.run_virtual_users,
+        duration: proto_secs(config.run_total_duration_secs()),
         ..Default::default()
+    };
+
+    match config.run_profile {
+        RunProfile::Constant => {
+            test.virtual_users = config.run_virtual_users;
+        }
+        RunProfile::Ramp => {
+            test.virtual_users = config.run_start_vus.max(config.run_target_vus);
+            test.ramp_up = Some(RampUpSchedule {
+                start_vus: config.run_start_vus,
+                target_vus: config.run_target_vus,
+                shape: RampShape::Linear as i32,
+                ramp_duration: proto_secs(config.run_ramp_secs),
+                hold_duration: proto_secs(config.run_hold_secs),
+            });
+        }
+        RunProfile::Spike => {
+            test.virtual_users = config.run_baseline_vus.max(config.run_peak_vus);
+            test.spike = Some(SpikeSchedule {
+                baseline_vus: config.run_baseline_vus,
+                peak_vus: config.run_peak_vus,
+                pre_spike_duration: proto_secs(config.run_pre_spike_secs),
+                spike_duration: proto_secs(config.run_spike_secs),
+                post_spike_duration: proto_secs(config.run_post_spike_secs),
+            });
+        }
     }
+    test
 }
 
 /// Wait for the expected workers, run the test once while rendering a live
@@ -86,7 +118,7 @@ async fn run_once(
     let live = handle.subscribe_live();
     let show_live = !config.no_live && std::io::stdout().is_terminal();
     let bar = if show_live {
-        create_live_bar(config.run_duration_secs)
+        create_live_bar(config.run_total_duration_secs())
     } else {
         ProgressBar::hidden()
     };
@@ -184,5 +216,88 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {}
         _ = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_test_config_constant() {
+        let config = MasterConfig::try_parse_from([
+            "strobengine-master",
+            "--run-url",
+            "http://127.0.0.1:9/x",
+            "--run-vus",
+            "12",
+            "--run-duration-secs",
+            "7",
+        ])
+        .unwrap();
+        let test = build_test_config(&config);
+        assert_eq!(test.virtual_users, 12);
+        assert_eq!(test.duration.unwrap().seconds, 7);
+        assert!(test.ramp_up.is_none());
+        assert!(test.spike.is_none());
+    }
+
+    #[test]
+    fn build_test_config_ramp_and_spike() {
+        let ramp = MasterConfig::try_parse_from([
+            "strobengine-master",
+            "--run-url",
+            "http://127.0.0.1:9/x",
+            "--run-profile",
+            "ramp",
+            "--run-start-vus",
+            "2",
+            "--run-target-vus",
+            "20",
+            "--run-ramp-secs",
+            "10",
+            "--run-hold-secs",
+            "5",
+        ])
+        .unwrap();
+        let test = build_test_config(&ramp);
+        assert_eq!(test.virtual_users, 20);
+        assert_eq!(test.duration.unwrap().seconds, 15);
+        let schedule = test.ramp_up.unwrap();
+        assert_eq!(schedule.start_vus, 2);
+        assert_eq!(schedule.target_vus, 20);
+        assert_eq!(schedule.shape, RampShape::Linear as i32);
+        assert_eq!(schedule.ramp_duration.unwrap().seconds, 10);
+        assert_eq!(schedule.hold_duration.unwrap().seconds, 5);
+        assert!(test.spike.is_none());
+
+        let spike = MasterConfig::try_parse_from([
+            "strobengine-master",
+            "--run-url",
+            "http://127.0.0.1:9/x",
+            "--run-profile",
+            "spike",
+            "--run-baseline-vus",
+            "2",
+            "--run-peak-vus",
+            "20",
+            "--run-pre-spike-secs",
+            "5",
+            "--run-spike-secs",
+            "10",
+            "--run-post-spike-secs",
+            "5",
+        ])
+        .unwrap();
+        let test = build_test_config(&spike);
+        assert_eq!(test.virtual_users, 20);
+        assert_eq!(test.duration.unwrap().seconds, 20);
+        let schedule = test.spike.unwrap();
+        assert_eq!(schedule.baseline_vus, 2);
+        assert_eq!(schedule.peak_vus, 20);
+        assert_eq!(schedule.pre_spike_duration.unwrap().seconds, 5);
+        assert_eq!(schedule.spike_duration.unwrap().seconds, 10);
+        assert_eq!(schedule.post_spike_duration.unwrap().seconds, 5);
+        assert!(test.ramp_up.is_none());
     }
 }

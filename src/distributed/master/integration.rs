@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::distributed::config::WorkerConfig;
-use crate::distributed::proto::{TargetEndpoint, TestConfiguration};
+use crate::distributed::proto::{RampShape, RampUpSchedule, TargetEndpoint, TestConfiguration};
 use crate::distributed::test_support::spawn_http_target;
 use crate::distributed::worker::Worker;
 
@@ -158,6 +158,75 @@ async fn multi_worker_cluster_run() {
         (share_sum - 100.0).abs() < 0.01,
         "shares sum to {share_sum}"
     );
+
+    for (token, task) in workers {
+        token.cancel();
+        let _ = task.await;
+    }
+    shutdown.cancel();
+    let _ = server.await;
+    http_cancel.cancel();
+    let _ = http_handle.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multi_worker_ramp_profile_run() {
+    let port = free_port();
+    let handle = MasterHandle::new(master_config(port)).unwrap();
+    let endpoint = format!("http://127.0.0.1:{port}");
+
+    let shutdown = CancellationToken::new();
+    let server = {
+        let handle = handle.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move { handle.serve(shutdown).await })
+    };
+    let (http_url, hits, http_cancel, http_handle) = spawn_http_target().await;
+
+    let mut workers = Vec::new();
+    for index in 0..2 {
+        workers.push(spawn_worker(&endpoint, &format!("ramp-w{index}")).await);
+    }
+    wait_for_workers(&handle, 2, Duration::from_secs(10)).await;
+
+    let config = TestConfiguration {
+        test_run_id: "ramp-run".to_string(),
+        targets: vec![TargetEndpoint {
+            url: http_url.clone(),
+            ..Default::default()
+        }],
+        duration: Some(prost_types::Duration {
+            seconds: 2,
+            nanos: 0,
+        }),
+        virtual_users: 4,
+        ramp_up: Some(RampUpSchedule {
+            start_vus: 1,
+            target_vus: 4,
+            shape: RampShape::Linear as i32,
+            ramp_duration: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 0,
+            }),
+            hold_duration: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 0,
+            }),
+        }),
+        request_timeout_ms: 1_000,
+        ..Default::default()
+    };
+
+    let report = tokio::time::timeout(Duration::from_secs(40), handle.start_run(config, 2))
+        .await
+        .expect("ramp run completes within timeout")
+        .expect("ramp run succeeds");
+
+    assert_eq!(report.test_run_id, "ramp-run");
+    assert_eq!(report.worker_count, 2);
+    assert!(report.total_requests > 0);
+    assert!(hits.load(Ordering::SeqCst) > 0);
+    assert!(!report.timeline.is_empty());
 
     for (token, task) in workers {
         token.cancel();

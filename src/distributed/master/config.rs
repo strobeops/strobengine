@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 
 use crate::distributed::proto::ClusterConfiguration;
 
@@ -26,6 +26,14 @@ pub const MISSED_HEARTBEATS_BEFORE_EVICTION: u32 = 3;
 pub const DEFAULT_BARRIER_TIMEOUT_MS: u64 = 30_000;
 /// Default live sliding-window length, in seconds.
 pub const DEFAULT_WINDOW_SECS: u64 = 5;
+
+/// Load profile selected for the optional single distributed run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RunProfile {
+    Constant,
+    Ramp,
+    Spike,
+}
 
 /// Configuration for the master controller daemon.
 #[derive(Debug, Clone, Parser)]
@@ -112,17 +120,98 @@ pub struct MasterConfig {
     #[arg(long, env = "STROBENGINE_RUN_URL", value_name = "URL")]
     pub run_url: Option<String>,
 
-    /// Virtual users to place on each worker for the optional single run.
+    /// Load profile for the optional single run.
+    #[arg(
+        long = "run-profile",
+        env = "STROBENGINE_RUN_PROFILE",
+        value_enum,
+        default_value_t = RunProfile::Constant
+    )]
+    pub run_profile: RunProfile,
+
+    /// Virtual users to place on each worker for a constant run.
     #[arg(long = "run-vus", env = "STROBENGINE_RUN_VUS", default_value_t = 0)]
     pub run_virtual_users: u32,
 
-    /// Duration of the optional single run, in seconds.
+    /// Duration of the optional constant run, in seconds.
     #[arg(
         long = "run-duration-secs",
         env = "STROBENGINE_RUN_DURATION_SECS",
         default_value_t = 0
     )]
     pub run_duration_secs: u64,
+
+    /// Starting VUs per worker for a ramp run.
+    #[arg(
+        long = "run-start-vus",
+        env = "STROBENGINE_RUN_START_VUS",
+        default_value_t = 0
+    )]
+    pub run_start_vus: u32,
+
+    /// Target VUs per worker for a ramp run.
+    #[arg(
+        long = "run-target-vus",
+        env = "STROBENGINE_RUN_TARGET_VUS",
+        default_value_t = 0
+    )]
+    pub run_target_vus: u32,
+
+    /// Ramp duration in seconds for a ramp run.
+    #[arg(
+        long = "run-ramp-secs",
+        env = "STROBENGINE_RUN_RAMP_SECS",
+        default_value_t = 0
+    )]
+    pub run_ramp_secs: u64,
+
+    /// Hold duration in seconds at the ramp target.
+    #[arg(
+        long = "run-hold-secs",
+        env = "STROBENGINE_RUN_HOLD_SECS",
+        default_value_t = 0
+    )]
+    pub run_hold_secs: u64,
+
+    /// Baseline VUs per worker for a spike run.
+    #[arg(
+        long = "run-baseline-vus",
+        env = "STROBENGINE_RUN_BASELINE_VUS",
+        default_value_t = 0
+    )]
+    pub run_baseline_vus: u32,
+
+    /// Peak VUs per worker for a spike run.
+    #[arg(
+        long = "run-peak-vus",
+        env = "STROBENGINE_RUN_PEAK_VUS",
+        default_value_t = 0
+    )]
+    pub run_peak_vus: u32,
+
+    /// Pre-spike baseline duration in seconds.
+    #[arg(
+        long = "run-pre-spike-secs",
+        env = "STROBENGINE_RUN_PRE_SPIKE_SECS",
+        default_value_t = 0
+    )]
+    pub run_pre_spike_secs: u64,
+
+    /// Spike duration in seconds.
+    #[arg(
+        long = "run-spike-secs",
+        env = "STROBENGINE_RUN_SPIKE_SECS",
+        default_value_t = 0
+    )]
+    pub run_spike_secs: u64,
+
+    /// Post-spike baseline duration in seconds.
+    #[arg(
+        long = "run-post-spike-secs",
+        env = "STROBENGINE_RUN_POST_SPIKE_SECS",
+        default_value_t = 0
+    )]
+    pub run_post_spike_secs: u64,
 
     /// Path to write the aggregated JSON report of the optional single run.
     #[arg(long = "report", env = "STROBENGINE_REPORT", value_name = "PATH")]
@@ -164,6 +253,18 @@ impl MasterConfig {
         self.run_url.is_some()
     }
 
+    /// Total duration in seconds for the configured optional run profile.
+    pub fn run_total_duration_secs(&self) -> u64 {
+        match self.run_profile {
+            RunProfile::Constant => self.run_duration_secs,
+            RunProfile::Ramp => self.run_ramp_secs.saturating_add(self.run_hold_secs),
+            RunProfile::Spike => self
+                .run_pre_spike_secs
+                .saturating_add(self.run_spike_secs)
+                .saturating_add(self.run_post_spike_secs),
+        }
+    }
+
     /// Build the cluster configuration handed to a registering worker.
     pub fn cluster_configuration(&self, master_endpoint: &str) -> ClusterConfiguration {
         ClusterConfiguration {
@@ -200,15 +301,81 @@ impl MasterConfig {
             ));
         }
         if self.has_run_spec() {
-            if self.run_virtual_users == 0 {
-                return Err(MasterError::Config(
-                    "run virtual-users must be greater than zero".into(),
-                ));
-            }
-            if self.run_duration_secs == 0 {
-                return Err(MasterError::Config(
-                    "run duration must be greater than zero".into(),
-                ));
+            let has_ramp_fields = self.run_start_vus != 0
+                || self.run_target_vus != 0
+                || self.run_ramp_secs != 0
+                || self.run_hold_secs != 0;
+            let has_spike_fields = self.run_baseline_vus != 0
+                || self.run_peak_vus != 0
+                || self.run_pre_spike_secs != 0
+                || self.run_spike_secs != 0
+                || self.run_post_spike_secs != 0;
+
+            match self.run_profile {
+                RunProfile::Constant => {
+                    if has_ramp_fields || has_spike_fields {
+                        return Err(MasterError::Config(
+                            "ramp/spike run flags require --run-profile ramp or --run-profile spike"
+                                .into(),
+                        ));
+                    }
+                    if self.run_virtual_users == 0 {
+                        return Err(MasterError::Config(
+                            "run virtual-users must be greater than zero".into(),
+                        ));
+                    }
+                    if self.run_duration_secs == 0 {
+                        return Err(MasterError::Config(
+                            "run duration must be greater than zero".into(),
+                        ));
+                    }
+                }
+                RunProfile::Ramp => {
+                    if self.run_virtual_users != 0 || self.run_duration_secs != 0 {
+                        return Err(MasterError::Config(
+                            "--run-vus/--run-duration-secs apply to the constant profile only"
+                                .into(),
+                        ));
+                    }
+                    if has_spike_fields {
+                        return Err(MasterError::Config(
+                            "spike run flags cannot be combined with --run-profile ramp".into(),
+                        ));
+                    }
+                    if self.run_start_vus == 0 || self.run_target_vus == 0 {
+                        return Err(MasterError::Config(
+                            "run start-vus and target-vus must be greater than zero".into(),
+                        ));
+                    }
+                    if self.run_total_duration_secs() == 0 {
+                        return Err(MasterError::Config(
+                            "run ramp duration must be greater than zero".into(),
+                        ));
+                    }
+                }
+                RunProfile::Spike => {
+                    if self.run_virtual_users != 0 || self.run_duration_secs != 0 {
+                        return Err(MasterError::Config(
+                            "--run-vus/--run-duration-secs apply to the constant profile only"
+                                .into(),
+                        ));
+                    }
+                    if has_ramp_fields {
+                        return Err(MasterError::Config(
+                            "ramp run flags cannot be combined with --run-profile spike".into(),
+                        ));
+                    }
+                    if self.run_baseline_vus == 0 || self.run_peak_vus == 0 {
+                        return Err(MasterError::Config(
+                            "run baseline-vus and peak-vus must be greater than zero".into(),
+                        ));
+                    }
+                    if self.run_total_duration_secs() == 0 {
+                        return Err(MasterError::Config(
+                            "run spike duration must be greater than zero".into(),
+                        ));
+                    }
+                }
             }
         }
         Ok(())
@@ -280,5 +447,85 @@ mod tests {
             cluster.histogram_bucket_count,
             DEFAULT_HISTOGRAM_BUCKET_COUNT
         );
+    }
+
+    #[test]
+    fn validates_ramp_profile_flags() {
+        let config = MasterConfig::try_parse_from([
+            "m",
+            "--run-url",
+            "http://127.0.0.1:9/x",
+            "--run-profile",
+            "ramp",
+            "--run-start-vus",
+            "2",
+            "--run-target-vus",
+            "20",
+            "--run-ramp-secs",
+            "10",
+            "--run-hold-secs",
+            "5",
+        ])
+        .unwrap();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.run_profile, RunProfile::Ramp);
+        assert_eq!(config.run_total_duration_secs(), 15);
+
+        let mixed = MasterConfig::try_parse_from([
+            "m",
+            "--run-url",
+            "http://127.0.0.1:9/x",
+            "--run-profile",
+            "ramp",
+            "--run-start-vus",
+            "2",
+            "--run-target-vus",
+            "20",
+            "--run-ramp-secs",
+            "10",
+            "--run-vus",
+            "5",
+        ])
+        .unwrap();
+        assert!(mixed.validate().is_err());
+    }
+
+    #[test]
+    fn validates_spike_profile_flags() {
+        let config = MasterConfig::try_parse_from([
+            "m",
+            "--run-url",
+            "http://127.0.0.1:9/x",
+            "--run-profile",
+            "spike",
+            "--run-baseline-vus",
+            "2",
+            "--run-peak-vus",
+            "20",
+            "--run-pre-spike-secs",
+            "5",
+            "--run-spike-secs",
+            "10",
+            "--run-post-spike-secs",
+            "5",
+        ])
+        .unwrap();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.run_profile, RunProfile::Spike);
+        assert_eq!(config.run_total_duration_secs(), 20);
+
+        let missing_peak = MasterConfig::try_parse_from([
+            "m",
+            "--run-url",
+            "http://127.0.0.1:9/x",
+            "--run-profile",
+            "spike",
+            "--run-baseline-vus",
+            "2",
+            "--run-spike-secs",
+            "10",
+        ])
+        .unwrap();
+        assert!(missing_peak.validate().is_err());
     }
 }

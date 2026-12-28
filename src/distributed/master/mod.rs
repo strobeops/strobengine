@@ -14,7 +14,7 @@ pub mod run;
 pub mod server;
 
 pub use barrier::BarrierCoordinator;
-pub use config::MasterConfig;
+pub use config::{MasterConfig, RunProfile};
 pub use dashboard::{LiveBroadcaster, LiveSnapshot};
 pub use error::{MasterError, MasterResult};
 pub use pipeline::{PipelineHandle, TelemetryPipeline};
