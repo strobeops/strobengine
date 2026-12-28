@@ -221,11 +221,20 @@ message RampUpSchedule {
   google.protobuf.Duration hold_duration = 5;  // Time held at target VUs.
 }
 
+// Baseline -> spike -> baseline schedule.
+message SpikeSchedule {
+  uint32 baseline_vus = 1;                          // VUs during pre/post phases.
+  uint32 peak_vus = 2;                              // VUs during the spike phase.
+  google.protobuf.Duration pre_spike_duration = 3;  // Time at baseline.
+  google.protobuf.Duration spike_duration = 4;      // Time at peak.
+  google.protobuf.Duration post_spike_duration = 5; // Time back at baseline.
+}
+
 // Full description of a single distributed test run.
 message TestConfiguration {
   string test_run_id = 1;                  // Cluster-unique run identifier.
   repeated TargetEndpoint targets = 2;     // One or more target endpoints.
-  RampUpSchedule ramp_up = 3;              // Load ramp-up schedule.
+  RampUpSchedule ramp_up = 3;              // Load ramp-up schedule (ramp profile).
   google.protobuf.Duration duration = 4;   // Total run duration (incl. ramp).
   uint32 virtual_users = 5;                // Baseline VUs per worker here.
   uint32 request_timeout_ms = 6;           // Per-request timeout, milliseconds.
@@ -233,6 +242,7 @@ message TestConfiguration {
   repeated PayloadTemplate payloads = 8;   // Body templates (may be empty).
   string http_method = 9;                  // Default method when target omits it.
   map<string, string> metadata = 10;       // Free-form run metadata/labels.
+  SpikeSchedule spike = 11;                // Spike schedule (spike profile).
 }
 
 message CommandRequest {
