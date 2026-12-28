@@ -32,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = MasterConfig::parse();
     let listen = config.listen_addr()?;
     let handle = MasterHandle::new(config.clone())?;
-    tracing::info!(%listen, cluster_id = %config.cluster_id, "starting strobengine master");
+    tracing::info!(%listen, cluster_id = %config.cluster_id, tls = config.tls, "starting strobengine master");
 
     let token = CancellationToken::new();
     let serve = {

@@ -2,6 +2,7 @@
 //! variables (`STROBENGINE_*`).
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
@@ -115,6 +116,23 @@ pub struct MasterConfig {
     /// Whether the master requires TLS on the worker channel.
     #[arg(long, env = "STROBENGINE_TLS", default_value_t = false)]
     pub tls: bool,
+
+    /// Path to the PEM server certificate (leaf plus optional chain) for TLS.
+    #[arg(long = "tls-cert", env = "STROBENGINE_TLS_CERT", value_name = "PATH")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// Path to the PEM private key for TLS.
+    #[arg(long = "tls-key", env = "STROBENGINE_TLS_KEY", value_name = "PATH")]
+    pub tls_key: Option<PathBuf>,
+
+    /// Path to a PEM CA certificate used to require and verify worker client
+    /// certificates (mutual TLS).
+    #[arg(
+        long = "tls-client-ca",
+        env = "STROBENGINE_TLS_CLIENT_CA",
+        value_name = "PATH"
+    )]
+    pub tls_client_ca: Option<PathBuf>,
 
     /// Optional single-run target URL; when set the daemon runs once and exits.
     #[arg(long, env = "STROBENGINE_RUN_URL", value_name = "URL")]
@@ -300,6 +318,18 @@ impl MasterConfig {
                 "window seconds must be greater than zero".into(),
             ));
         }
+        if self.tls {
+            if self.tls_cert.is_none() || self.tls_key.is_none() {
+                return Err(MasterError::Config(
+                    "--tls requires --tls-cert and --tls-key".into(),
+                ));
+            }
+        } else if self.tls_cert.is_some() || self.tls_key.is_some() || self.tls_client_ca.is_some()
+        {
+            return Err(MasterError::Config(
+                "TLS certificate options require --tls".into(),
+            ));
+        }
         if self.has_run_spec() {
             let has_ramp_fields = self.run_start_vus != 0
                 || self.run_target_vus != 0
@@ -447,6 +477,58 @@ mod tests {
             cluster.histogram_bucket_count,
             DEFAULT_HISTOGRAM_BUCKET_COUNT
         );
+        assert!(!cluster.tls_required);
+    }
+
+    #[test]
+    fn validates_tls_configuration_flags() {
+        let missing_files = MasterConfig::try_parse_from(["m", "--tls"]).unwrap();
+        assert!(missing_files.validate().is_err());
+
+        let missing_key =
+            MasterConfig::try_parse_from(["m", "--tls", "--tls-cert", "server.pem"]).unwrap();
+        assert!(missing_key.validate().is_err());
+
+        let stray = MasterConfig::try_parse_from([
+            "m",
+            "--tls-cert",
+            "server.pem",
+            "--tls-key",
+            "server-key.pem",
+        ])
+        .unwrap();
+        assert!(stray.validate().is_err());
+
+        let stray_ca = MasterConfig::try_parse_from(["m", "--tls-client-ca", "ca.pem"]).unwrap();
+        assert!(stray_ca.validate().is_err());
+
+        let tls = MasterConfig::try_parse_from([
+            "m",
+            "--tls",
+            "--tls-cert",
+            "server.pem",
+            "--tls-key",
+            "server-key.pem",
+        ])
+        .unwrap();
+        assert!(tls.validate().is_ok());
+        assert!(
+            tls.cluster_configuration("https://127.0.0.1:50051")
+                .tls_required
+        );
+
+        let mtls = MasterConfig::try_parse_from([
+            "m",
+            "--tls",
+            "--tls-cert",
+            "server.pem",
+            "--tls-key",
+            "server-key.pem",
+            "--tls-client-ca",
+            "ca.pem",
+        ])
+        .unwrap();
+        assert!(mtls.validate().is_ok());
     }
 
     #[test]

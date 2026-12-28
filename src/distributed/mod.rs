@@ -23,6 +23,7 @@ pub mod state;
 pub mod telemetry;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) mod tls;
 pub mod worker;
 
 pub use backoff::Backoff;
