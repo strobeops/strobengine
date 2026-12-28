@@ -83,10 +83,39 @@ progress:
 When every worker's telemetry stream closes, the run finalizes, a summary is
 printed, and the aggregated JSON report is written to `report.json`.
 
-> The master only runs a test when a run spec is supplied (`--run-url`,
-> `--run-vus`, `--run-duration-secs`). Without it, the master serves the control
-> plane and waits — useful when you drive runs programmatically (see
+> The master only runs a test when a run spec is supplied (`--run-url` with a
+> profile's flags). Without it, the master serves the control plane and waits —
+> useful when you drive runs programmatically (see
 > [Rust subscriber hook](#live-dashboard--rust-subscriber-hook)).
+
+### Ramp and spike profiles
+
+The master supports per-worker `ramp` and `spike` schedules in addition to the
+default constant profile. All VU values are **per worker**, matching `--run-vus`,
+and are clamped to each worker's advertised `--max-vus`.
+
+```bash
+# Ramp each worker from 5 to 100 VUs over 60s, then hold 100 for 30s.
+strobengine-master --run-url http://127.0.0.1:8080/health \
+  --run-profile ramp \
+  --run-start-vus 5 --run-target-vus 100 \
+  --run-ramp-secs 60 --run-hold-secs 30
+
+# Each worker: 5 VUs baseline, jump to 500 for 10s, back to 5 for 30s.
+strobengine-master --run-url http://127.0.0.1:8080/health \
+  --run-profile spike \
+  --run-baseline-vus 5 --run-peak-vus 500 \
+  --run-pre-spike-secs 5 --run-spike-secs 10 --run-post-spike-secs 30
+```
+
+Workers add/remove VUs locally as the schedule progresses; scale-down drains
+in-flight iterations before a slot is reused. The profile total duration drives
+both the master completion deadline and worker stop time. Only the linear ramp
+shape is supported in distributed mode.
+
+> Mixed-version clusters: an older worker ignores the profile fields and falls
+> back to fixed `virtual_users`. Keep master and workers on the same version
+> when using ramp/spike schedules.
 
 ## Cluster deployment
 
@@ -128,8 +157,10 @@ Notes:
    `--expected-workers 0` allocates every currently-ready worker.
 4. **Synchronized START** — a single `START` (carrying the `TestConfiguration`)
    is broadcast to all allocated workers to eliminate ramp-up skew.
-5. **Execution** — each worker runs its virtual users against the target and
-   buffers request outcomes into fixed time windows.
+5. **Execution** — each worker runs its virtual users against the target,
+   scaling its local VU slots according to the configured constant/ramp/spike
+   profile, and buffers request outcomes into fixed time windows. Heartbeats and
+   telemetry batches report the live active-VU count.
 6. **Telemetry** — workers stream `MetricBatch` windows (one per second by
    default) via `StreamMetrics`; the master merges them in real time.
 7. **Finalize** — when every worker's telemetry stream closes (or a
@@ -153,8 +184,18 @@ Notes:
 | `--no-live` | `STROBENGINE_NO_LIVE` | off | Disable the live terminal dashboard |
 | `--tls` | `STROBENGINE_TLS` | off | Require TLS on the worker channel |
 | `--run-url` | `STROBENGINE_RUN_URL` | none | Target URL for the optional single run |
-| `--run-vus` | `STROBENGINE_RUN_VUS` | `0` | Virtual users per worker for the single run |
-| `--run-duration-secs` | `STROBENGINE_RUN_DURATION_SECS` | `0` | Duration of the single run, in seconds |
+| `--run-profile` | `STROBENGINE_RUN_PROFILE` | `constant` | Profile: `constant`, `ramp`, or `spike` |
+| `--run-vus` | `STROBENGINE_RUN_VUS` | `0` | VUs per worker for a constant run |
+| `--run-duration-secs` | `STROBENGINE_RUN_DURATION_SECS` | `0` | Duration of a constant run, in seconds |
+| `--run-start-vus` | `STROBENGINE_RUN_START_VUS` | `0` | Starting VUs per worker for a ramp run |
+| `--run-target-vus` | `STROBENGINE_RUN_TARGET_VUS` | `0` | Target VUs per worker for a ramp run |
+| `--run-ramp-secs` | `STROBENGINE_RUN_RAMP_SECS` | `0` | Ramp duration in seconds |
+| `--run-hold-secs` | `STROBENGINE_RUN_HOLD_SECS` | `0` | Hold duration in seconds after ramp |
+| `--run-baseline-vus` | `STROBENGINE_RUN_BASELINE_VUS` | `0` | Baseline VUs per worker for a spike run |
+| `--run-peak-vus` | `STROBENGINE_RUN_PEAK_VUS` | `0` | Peak VUs per worker for a spike run |
+| `--run-pre-spike-secs` | `STROBENGINE_RUN_PRE_SPIKE_SECS` | `0` | Pre-spike baseline duration |
+| `--run-spike-secs` | `STROBENGINE_RUN_SPIKE_SECS` | `0` | Spike duration |
+| `--run-post-spike-secs` | `STROBENGINE_RUN_POST_SPIKE_SECS` | `0` | Post-spike baseline duration |
 | `--report` | `STROBENGINE_REPORT` | none | Report path (`-` for stdout) |
 
 ## Worker CLI reference
@@ -267,9 +308,11 @@ reason). Distributed reports do not currently expose the local `stopped` flag.
 
 - **HTTP targets only** in this release; the distributed executor drives the
   HTTP engine.
-- **Fixed virtual users per worker** — the ramp-up schedule in
-  `TestConfiguration` is not applied yet; each worker runs its configured VU
-  count for the run duration.
+- **Per-worker profiles** — ramp/spike VU values are per worker (matching
+  `--run-vus`) and are clamped to each worker's `--max-vus`; cluster total is
+  the sum of each worker's schedule. Only linear ramp interpolation is
+  supported, and mixed-version master/worker clusters require the same version
+  for profile scheduling.
 - **One active run per master.** Starting a second run while one is in flight is
   rejected.
 - **Cluster percentiles are approximate.** Workers ship fixed histogram buckets
